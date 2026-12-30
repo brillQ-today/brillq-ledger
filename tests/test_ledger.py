@@ -1,8 +1,10 @@
 import contextlib
+import io
 import json
 import multiprocessing
 import os
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -820,3 +822,16 @@ def test_cli_decisions_and_json(tmp_path, capsys):
     assert waiting.id in capsys.readouterr().out
     assert main(["--db", db, "reject", waiting.id, "--by", "anna"]) == 1
     assert "cannot be rejected" in capsys.readouterr().err
+
+
+def test_cli_json_survives_an_output_without_unicode(tmp_path, monkeypatch):
+    db, policy = str(tmp_path / "ledger.db"), tmp_path / "policy.json"
+    policy.write_text('{"default": "approve"}', encoding="utf-8-sig")
+    assert main(["--db", db, "set-policy", str(policy)]) == 0
+    with Ledger(db) as ledger:
+        ledger.propose("send", {"to": "\u017b\u00f3\u0142w \u6f22"})
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["--db", db, "export"]) == 0
+    stream.flush()
+    assert json.loads(stream.buffer.getvalue())["data"]["args"] == {"to": "\u017b\u00f3\u0142w \u6f22"}

@@ -20,6 +20,12 @@ def _time(value: float | None) -> str:
     return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def _dump(data: object, indent: int | None = 2) -> str:
+    """JSON text that stays intact when the output, for example a Windows code page, cannot show every character."""
+    encoding = (getattr(sys.stdout, "encoding", None) or "").lower()
+    return json.dumps(data, indent=indent, ensure_ascii="utf" not in encoding)
+
+
 def _visible(text: str) -> str:
     """Text from an agent on one line, with control and direction characters written out, so it cannot pose as output."""
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
@@ -94,8 +100,8 @@ def _main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(2, "No such file or directory", args.db)
     try:
         if args.command == "set-policy":
-            with open(args.file, encoding="utf-8") as handle:
-                Ledger(args.db, Policy.from_json(handle.read())).close()
+            policy = Policy.from_dict(json.loads(Path(args.file).read_bytes()))
+            Ledger(args.db, policy).close()
             echo("policy stored")
             return 0
         with Ledger(args.db) as ledger:
@@ -108,7 +114,7 @@ def _main(argv: list[str] | None = None) -> int:
 def _run(ledger: Ledger, args: argparse.Namespace) -> int:
     def emit(actions: list[Action]) -> None:
         if args.json:
-            echo(json.dumps([a.to_dict() for a in actions], indent=2, ensure_ascii=False))
+            echo(_dump([a.to_dict() for a in actions]))
         elif not actions:
             echo("nothing to show")
         else:
@@ -121,7 +127,7 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
     elif command == "show":
         action = ledger.get(args.id)
         if args.json:
-            echo(json.dumps({**action.to_dict(), "events": ledger.events(action.id)}, indent=2, ensure_ascii=False))
+            echo(_dump({**action.to_dict(), "events": ledger.events(action.id)}))
         else:
             echo(_show(action))
             for event in ledger.events(action.id):
@@ -135,7 +141,7 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
     elif command == "budgets":
         rows = ledger.budgets()
         if args.json:
-            echo(json.dumps(rows, indent=2))
+            echo(_dump(rows))
             return 0
         for row in rows:
             money = f"{row['spent']} of {row['limit']} {row['currency'] or ''}".rstrip() if row["limit"] is not None else ""
@@ -159,7 +165,7 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
         save_report(args.file, visual.draw(ledger), visual.report(ledger))
     elif command == "export":
         for event in ledger.events():
-            echo(json.dumps(event, ensure_ascii=False))
+            echo(_dump(event, indent=None))
     return 0
 
 
