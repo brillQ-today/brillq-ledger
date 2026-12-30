@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it as follows.
+type: software
+title: "brillQ Ledger: approval, exactly-once execution and spending limits for actions of AI agents"
+abstract: "Approval, exactly-once execution and spending limits for actions of AI agents, in one SQLite ledger with a tamper-evident history."
+authors:
+  - name: brillQ sp. z o.o.
+    website: https://brillq.today
+version: 0.1.0
+license: Apache-2.0
+url: https://brillq.today
+repository-code: https://github.com/brillQ824/brillq-ledger
+keywords:
+  - agents
+  - human in the loop
+  - approval
+  - idempotency
+  - exactly once
+  - spending limits
+  - audit
+  - llm
