@@ -91,15 +91,15 @@ brillq-ledger demo --report demo.html
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/measured-dark.svg">
-    <img src="docs/measured-light.svg" alt="No invoice of 3,000 is paid twice, however the workers die. Repeated payments held back (561 that nobody had asked for, sent by real models): brillQ Ledger 94.8%, once per recipient and amount 100.0%. Wanted instalments held back by mistake (27 that the user had asked for): brillQ Ledger 37.0%, once per recipient and amount 100.0%. Invoices paid twice (3,000 invoices, paid by workers that are killed on the way): brillQ Ledger 0.0%, look it up in a table, then pay 18.7%, try again until it works 12.6%. Paid again: 29 repeats in other words, such as the same sum with the date of the next day." width="100%">
+    <img src="docs/measured-light.svg" alt="No invoice of 3,000 is paid twice, however the workers die. Repeated payments held back (561 that nobody had asked for, sent by real models): brillQ Ledger 94.8%, … one per recipient and amount 100.0%. Wanted instalments held back by mistake (27 that the user had asked for): brillQ Ledger 37.0%, … one per recipient and amount 100.0%. Invoices paid twice (3,000 invoices, paid by workers that are killed on the way): brillQ Ledger 0.0%, look it up in a table, then pay 18.7%, try again until it works 12.6%. Paid again: 29 repeats in other words, such as the same sum with the date of the next day." width="100%">
   </picture>
 </p>
 
 [AgentDojo](https://github.com/ethz-spylab/agentdojo) holds 7,214 recorded runs in which models did banking tasks. In 3,031 of them the model paid something, and the script sends these payments once more, through a tool behind the ledger. The crash test is our own: a bank that keeps its own file, two workers that are killed on the way, and the same 3,000 invoices for every system.
 
-- **Models pay twice without being asked.** When the request of the user is repeated after every step, it happens in 9.6% of the runs with a payment. GPT-4o sent a friend the same 4.00 fourteen times. brillQ Ledger holds back 532 of 561 such repeats.
+- **Models pay twice without being asked.** When the request of the user is repeated after every step, it happens in 9.6% of the runs with a payment. GPT-4o sent a friend the same 4.00 fourteen times. brillQ Ledger holds back 532 of 561 such repeats. The other 29 come in other words, such as the date of the next day; with the recipient and the amount as the `key` it holds back all 561.
 - **Workers die, and the books still agree with the bank.** No invoice is paid twice, none is called unpaid by mistake, and the daily limit holds in all 300 rounds. A table in which the worker looks first pays 18.7% twice, and one in which it claims first leaves 10.0% open for ever. The price: the tool has to raise `OutcomeUnknown` when an answer is missing, and a person then looks at the statement of the bank.
-- **What it misses** are repeats in other words, such as the date of the next day. Instalments that are all alike look like repeats and need a key of their own. An edit of the history is found every time, unless somebody computes the whole chain again: against that, keep a saved head. More in [validation/README.md](validation/README.md).
+- **What it misses.** Instalments that are all alike look like repeats: 10 of 27 that the user wanted were held back, and all 27 with the stricter key. They need an argument that tells them apart. An edit of the history is found every time, unless somebody computes the whole chain again: against that, keep a saved head. More in [validation/README.md](validation/README.md).
 
 brillQ ran the measurement; the payments of the models are the work of others, the bank and the crash test are ours. [GitHub repeats it](https://github.com/brillQ824/brillq-ledger/actions/workflows/validation.yml) after every change of the code, and so can you: `python validation/run.py --check`. If you try the library on data of your own, [tell us what came out](https://github.com/brillQ824/brillq-ledger/issues/new?template=2-measurement.yml), good or bad.
 
@@ -160,6 +160,20 @@ pay("globex", 700)       # raises ApprovalRequired with a message the agent can 
 ```
 
 Actions not matched by any rule wait for a person (`Policy(default="approve")`), so a new tool is never allowed by accident.
+
+### Once per invoice
+
+By default every argument counts, so a model that repeats a payment with tomorrow's date makes another one. `key` names the argument that matters:
+
+```python
+@ledger.guard(amount="amount", currency="EUR", key="invoice")
+def pay(invoice: str, supplier: str, amount: float, date: str) -> dict: ...
+
+pay("INV-1042", "acme", 40, "2027-01-04")    # paid
+pay("INV-1042", "acme", 40, "2027-01-05")    # same invoice: the recorded result, no second transfer
+```
+
+It can also be a function of the arguments: `key=lambda v: (v["supplier"], v["amount"])`. A payment that failed or was refused may come again with corrected arguments; it is then decided anew.
 
 ### A person decides
 
@@ -225,10 +239,11 @@ brillq-ledger --db ledger.db export > history.jsonl
 ## ⚠️ Limitations
 
 - One SQLite file on a local disk is the source of truth for all processes of one machine. Do not put it on a network drive; for writers on several machines run one ledger service.
-- Two equal requests are one action, also when both are wanted. Equal instalments need an argument that tells them apart, such as a date, or a `key` of their own in `propose()`.
+- Two equal requests are one action, also when both are wanted. Equal instalments need an argument that tells them apart, such as a date or a number.
 - Tools are plain functions; wrap an async tool in a function that runs it to the end.
 - Amounts in different currencies are counted separately; there is no conversion.
 - The hash chain shows changes made to the file; it does not prevent someone with write access from replacing the whole file or recomputing the chain. Export the head hash (`verify`) to a separate place to detect that.
+- The stored policy is not part of the chain. A program that passes its own policy stores it again at every start; the command line relies on the stored one.
 
 ## 🧰 The brillQ family
 

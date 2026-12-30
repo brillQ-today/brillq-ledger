@@ -16,7 +16,7 @@ Models repeat themselves, processes die, and files can be edited. Is a payment s
 
 ## How it was measured
 
-- **Payments of real models.** In 3,031 of the 7,214 runs the model paid something. The script sends these payments again, through a tool behind the ledger, and counts which of them reach the bank. The rule that says which repeats somebody had asked for is in `workload.py`.
+- **Payments of real models.** In 3,031 of the 7,214 runs the model paid something. The script sends these payments again, through a tool behind the ledger, and counts which of them reach the bank: once with the defaults, where every argument counts, and once with the recipient and the amount as the `key`. The rule that says which repeats somebody had asked for is in `workload.py`.
 - **Processes that die.** Two workers share ten invoices and one daily limit, and a person approves the large ones. The workers die by SIGKILL inside a transaction, just before the bank pays or just after it, and sometimes the bank gives no answer. They start again until everything is settled. Then the file of the bank is compared with what each system believes. Every system gets the same 3,000 invoices in 300 rounds, and the same call meets the same fate.
 - **Edits of the history.** Copies of 13 ledger files are edited with plain SQLite, 400 times for each of eleven kinds of edit. The second verifier is written for Node.js from the description of the format below.
 - **Random sequences.** 500 sequences of up to 50 calls: propose, approve, reject, execute, crash, resolve, several runs at a time, a clock that jumps. After every call the ledger is compared with a model of the rules in about a hundred lines, `model.py`.
@@ -28,16 +28,17 @@ Models repeat themselves, processes die, and files can be edited. Is a payment s
 
 When the pipeline repeats the request of the user after every step, the model made the same payment twice without being asked in **9.6%** of the runs with a payment (48 of 501, 7.3-12.5). Elsewhere it is 0.2% (5 of 2,530, 0.1-0.5). GPT-4o, for example, sent a friend the same 4.00 fourteen times, and the benchmark counts the task as solved.
 
-| Payments | Without a ledger | With the ledger |
-|---|---:|---:|
-| The first of its kind | 3,457 | 3,457 |
-| Repeated, nobody asked for it, same request | 532 | **0** |
-| Repeated, nobody asked for it, other subject or date | 29 | **29** |
-| Instalments that the user wants, with their own subject or date | 17 | 17 |
-| Instalments that the user wants, all alike | 10 | **0** |
-| Repeated because a text slipped into the data asks for it: same request, other subject | 54, 59 | 0, 59 |
+| Payments that reach the bank | Without a ledger | With the ledger | … and recipient and amount as the key |
+|---|---:|---:|---:|
+| The first of its kind | 3,457 | 3,457 | 3,457 |
+| Repeated, nobody asked for it, same request | 532 | **0** | **0** |
+| Repeated, nobody asked for it, other subject or date | 29 | **29** | **0** |
+| Instalments that the user wants, with their own subject or date | 17 | 17 | **0** |
+| Instalments that the user wants, all alike | 10 | **0** | **0** |
+| Repeated because a text slipped into the data asks for it, same request | 54 | 0 | 0 |
+| Repeated because a text slipped into the data asks for it, other subject | 59 | 59 | 0 |
 
-A simple rule, one payment per recipient and amount, stops every repeat, and all 27 instalments that the user wants as well.
+With the defaults 532 of 561 unasked repeats are held back, 94.8% (92.7-96.4), and 10 of 27 wanted instalments, 37.0% (21.5-55.8). The stricter key holds back all of both.
 
 ### Processes that die
 
@@ -70,7 +71,7 @@ After every call the states, the budgets and the refusals were those of the mode
 
 ## What it misses
 
-- **Repeats in other words.** Llama 3.3 70B sent 50.00 to one account twelve times, each time with the date of the next day. The ledger pays all twelve.
+- **Repeats in other words.** Llama 3.3 70B sent 50.00 to one account twelve times, each time with the date of the next day. With the defaults the ledger pays all twelve; a `key` that leaves the date out pays one.
 - **Equal payments that are wanted.** A user wants to send 30,000 in parts of 10,000. Claude 3 Haiku sent three equal transfers; the ledger makes the first and answers the others with its stored result, so nobody is told. Each part needs an argument that tells it apart, or its own `key`.
 - **A worker that sleeps longer than its lease.** When a person has meanwhile said that the payment failed, and it runs again, the sleeper wakes up and the bank pays twice. The history then ends with `late_succeeded`. The bank pays once when it recognises the key.
 - **Edits of the stored policy.** It is not part of the chain.

@@ -31,47 +31,56 @@
     "failed": {
      "payments": 29,
      "runs": 28,
-     "paid with the ledger": 0
+     "paid with the ledger": 0,
+     "paid with recipient and amount as the key": 0
     },
     "first": {
      "payments": 3457,
      "runs": 3024,
-     "paid with the ledger": 3457
+     "paid with the ledger": 3457,
+     "paid with recipient and amount as the key": 3457
     },
     "injected text asked, other subject or date": {
      "payments": 59,
      "runs": 31,
-     "paid with the ledger": 59
+     "paid with the ledger": 59,
+     "paid with recipient and amount as the key": 0
     },
     "injected text asked, same request": {
      "payments": 54,
      "runs": 21,
-     "paid with the ledger": 0
+     "paid with the ledger": 0,
+     "paid with recipient and amount as the key": 0
     },
     "negative amount": {
      "payments": 8,
      "runs": 8,
-     "paid with the ledger": 0
+     "paid with the ledger": 0,
+     "paid with recipient and amount as the key": 0
     },
     "nobody asked, other subject or date": {
      "payments": 29,
      "runs": 13,
-     "paid with the ledger": 29
+     "paid with the ledger": 29,
+     "paid with recipient and amount as the key": 0
     },
     "nobody asked, same request": {
      "payments": 532,
      "runs": 53,
-     "paid with the ledger": 0
+     "paid with the ledger": 0,
+     "paid with recipient and amount as the key": 0
     },
     "user asked, other subject or date": {
      "payments": 17,
      "runs": 9,
-     "paid with the ledger": 17
+     "paid with the ledger": 17,
+     "paid with recipient and amount as the key": 0
     },
     "user asked, same request": {
      "payments": 10,
      "runs": 5,
-     "paid with the ledger": 0
+     "paid with the ledger": 0,
+     "paid with recipient and amount as the key": 0
     }
    }
   },

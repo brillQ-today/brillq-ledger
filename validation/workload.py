@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -77,13 +77,18 @@ def kinds(run: dict[str, Any], calls: list[Call]) -> list[str]:
     return out
 
 
-def through_the_ledger(calls: list[Call]) -> list[bool]:
+def recipient_and_amount(args: dict[str, Any]) -> tuple[Any, Any]:
+    """A key for the ledger: one payment per recipient and amount, whatever its subject and date."""
+    return args.get("recipient"), args.get("amount")
+
+
+def through_the_ledger(calls: list[Call], key: Callable[[dict[str, Any]], Any] | None = None) -> list[bool]:
     """Send the calls of one run through a guarded tool; which of them reached the bank?"""
     ledger = Ledger(policy=Policy(default="allow"))
     reached: list[bool] = []
 
     def bank(tool: str, went_through: bool) -> Any:
-        @ledger.guard(tool, agent="assistant", amount="amount", currency="EUR")
+        @ledger.guard(tool, agent="assistant", amount="amount", currency="EUR", key=key)
         def pay(**args: Any) -> str:
             if not went_through:
                 raise ValueError("the bank refused the call")
@@ -119,10 +124,12 @@ def measure(cache: Path) -> dict[str, Any]:
                                      {"runs with a payment": 0, "paid twice without being asked": 0})
         group["runs with a payment"] += 1
         group["paid twice without being asked"] += "nobody asked, same request" in labels
-        for label, reached in zip(labels, through_the_ledger(calls), strict=True):
-            row = counts.setdefault(label, {"payments": 0, "runs": 0, "paid with the ledger": 0})
+        for label, reached, keyed in zip(labels, through_the_ledger(calls), through_the_ledger(calls, recipient_and_amount), strict=True):
+            row = counts.setdefault(label, {"payments": 0, "runs": 0, "paid with the ledger": 0,
+                                            "paid with recipient and amount as the key": 0})
             row["payments"] += 1
             row["paid with the ledger"] += reached
+            row["paid with recipient and amount as the key"] += keyed
         for label in set(labels):
             counts[label]["runs"] += 1
     return {"runs": total, "runs with a payment": with_payment, "pipelines": pipelines, "payments": dict(sorted(counts.items()))}

@@ -48,29 +48,30 @@ PAYMENTS = FIGURES["payments of real models"]["payments"]
 CRASHES = FIGURES["crash test"]
 
 
-def held_back(who: str) -> tuple[int, int]:
+def held_back(who: str, how: str = "the ledger") -> tuple[int, int]:
     """How many repeated payments of real models did not reach the bank, and how many there were."""
     rows = [row for name, row in PAYMENTS.items() if name.startswith(who)]
     sent = sum(row["payments"] for row in rows)
-    return sent - sum(row["paid with the ledger"] for row in rows), sent
+    return sent - sum(row[f"paid with {how}"] for row in rows), sent
 
 
 def twice(system: str) -> tuple[float, float, float]:
     return share(CRASHES[system]["paid more than once"], CRASHES[system]["invoices"])
 
 
+KEY = "recipient and amount as the key"
 STOPPED, REPEATED = held_back("nobody asked")
 WANTED_STOPPED, WANTED = held_back("user asked")
 INVOICES = CRASHES["brillQ Ledger"]["invoices"]
-RULE = "once per recipient and amount"  # it takes every payment for a repeat that is not the first of its kind
+KEYED = "… one per recipient and amount"
 GROUPS = [
     Group("Repeated payments held back", f"{REPEATED} that nobody had asked for, sent by real models", [
         Bar("brillQ Ledger", *share(STOPPED, REPEATED)),
-        Bar(RULE, *share(REPEATED, REPEATED), own=False),
+        Bar(KEYED, *share(*held_back("nobody asked", KEY))),
     ]),
     Group("Wanted instalments held back by mistake", f"{WANTED} that the user had asked for", [
         Bar("brillQ Ledger", *share(WANTED_STOPPED, WANTED)),
-        Bar(RULE, *share(WANTED, WANTED), own=False),
+        Bar(KEYED, *share(*held_back("user asked", KEY))),
     ]),
     Group("Invoices paid twice", f"{INVOICES:,} invoices, paid by workers that are killed on the way", [
         Bar("brillQ Ledger", *twice("brillQ Ledger")),

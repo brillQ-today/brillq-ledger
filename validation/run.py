@@ -112,7 +112,8 @@ def table(figures: dict[str, Any]) -> str:
     lines = [f"Payments of real models: {real['runs']} runs, {real['runs with a payment']} with a payment"]
     lines += [f"  runs that paid twice without being asked, {name}: {wilson(*reversed(list(group.values())))}"
               for name, group in real["pipelines"].items()]
-    lines += [f"  {name:46} {row['payments']:5} payments in {row['runs']:4} runs, paid with the ledger {row['paid with the ledger']}"
+    lines += [f"  {name:46} {row['payments']:5} payments in {row['runs']:4} runs, paid with the ledger {row['paid with the ledger']}, "
+              f"with recipient and amount as the key {row['paid with recipient and amount as the key']}"
               for name, row in real["payments"].items()]
     for title in ("crash test", "crash test, all processes at once"):
         for name, counts in figures[title].items():
