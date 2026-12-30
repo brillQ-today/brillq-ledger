@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
-from ._console import echo, run_cli
+from ._console import echo, report_option, run_cli, save_report
 from .ledger import Action, Ledger, LedgerError
 from .policy import Policy
 
@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", default="ledger.db", help="ledger file (default: ledger.db)")
     parser.add_argument("--json", action="store_true", help="print JSON")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("demo", help="a short tour on built-in sample data, no setup needed")
+    report_option(sub.add_parser("demo", help="a short tour on built-in sample data, no setup needed"))
     sub.add_parser("pending", help="actions waiting for approval")
     show = sub.add_parser("show", help="one action and its history")
     show.add_argument("id")
@@ -76,6 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument("--by", required=True)
     resolve.add_argument("--note", default="")
     sub.add_parser("expire", help="expire pending actions past their deadline")
+    report = sub.add_parser("report", help="save the ledger as a picture and a readable report")
+    report.add_argument("file", nargs="?", default="ledger-report.html",
+                        help="file to write: .html (default: ledger-report.html), or .svg for the picture alone")
     sub.add_parser("verify", help="check that the history was not changed")
     sub.add_parser("export", help="print the full history as JSON Lines")
     return parser
@@ -86,7 +89,7 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "demo":
         from . import demo
 
-        return demo.run()
+        return demo.run(args.report)
     if args.command != "set-policy" and not Path(args.db).exists():
         raise FileNotFoundError(2, "No such file or directory", args.db)
     try:
@@ -150,6 +153,10 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
         ok, message = ledger.verify()
         echo(message if ok else f"TAMPERED: {message}")
         return 0 if ok else 3
+    elif command == "report":
+        from . import visual
+
+        save_report(args.file, visual.draw(ledger), visual.report(ledger))
     elif command == "export":
         for event in ledger.events():
             echo(json.dumps(event, ensure_ascii=False))

@@ -8,7 +8,19 @@ import tempfile
 from pathlib import Path
 
 from . import __version__
-from ._console import bad, heading, ok, paint, say, title, try_it, verdict, warn, welcome
+from ._console import (
+    bad,
+    heading,
+    ok,
+    paint,
+    save_report,
+    say,
+    title,
+    try_it,
+    verdict,
+    warn,
+    welcome,
+)
 from .ledger import ApprovalRequired, InDoubt, Ledger, LedgerError, OutcomeUnknown
 from .policy import Budget, Policy, Rule
 
@@ -27,7 +39,7 @@ def intro() -> int:
     return welcome(NAME, __version__, TAGLINE, COMMANDS)
 
 
-def run() -> int:
+def run(report: str | None = None) -> int:
     title(NAME, TAGLINE, "demo")
     say("An agent pays supplier invoices through a bank API. The rules, in code and not in a prompt:")
     say("up to 100 EUR on its own, above that a person approves, never more than 1,000 EUR a day.")
@@ -93,6 +105,10 @@ def run() -> int:
             raw.execute("UPDATE events SET data = replace(data, '700', '70') WHERE data LIKE '%700%'")
         tampered = Ledger(path, policy)
         still, message = tampered.verify()
+        if report:
+            from . import visual
+
+            save_report(report, visual.draw(tampered), visual.report(tampered))
         tampered.close()
         ok(f"before: history verified ({'intact' if intact else 'broken'})")
         (bad if not still else ok)(f"after changing 700 to 70 in the database: {message}")
