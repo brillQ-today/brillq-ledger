@@ -77,7 +77,7 @@ def run(report: str | None = None) -> int:
 
         heading("3. Splitting to stay under the approval limit")
         paid = 0
-        for number in range(3, 9):
+        for number in range(3, 9):  # pragma: no branch  (the budget ends it)
             try:
                 pay("initech", 99, f"INV-{number}")
                 paid += 1
@@ -116,6 +116,6 @@ def run(report: str | None = None) -> int:
     total = sum(amount for _, amount in transfers)
     verdict(f"Bank: {len(transfers)} transfers, {total:,.0f} EUR, no payment sent twice, limit of 1,000 EUR held.")
     say(paint("Everything above ran for real against a temporary SQLite file and a stand-in bank.", "dim"))
-    try_it("pip install brillq-ledger", "brillq-ledger --db ledger.db pending",
+    try_it("brillq-ledger --db ledger.db pending",
            lead="Put your own tools behind it (see the README for the three lines of code):")
     return 0

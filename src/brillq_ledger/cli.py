@@ -163,7 +163,7 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
         from . import visual
 
         save_report(args.file, visual.draw(ledger), visual.report(ledger))
-    elif command == "export":
+    else:  # export
         for event in ledger.events():
             echo(_dump(event, indent=None))
     return 0
@@ -174,7 +174,3 @@ def main(argv: list[str] | None = None) -> int:
     from . import demo
 
     return run_cli(_main, "brillq-ledger", argv, intro=demo.intro, demo=demo.run)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
