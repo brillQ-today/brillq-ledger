@@ -1,12 +1,32 @@
-# Does brillQ Ledger pay once when models repeat themselves and processes die?
+# Measured on other people's data
 
-The payments in part 1 come from runs of real models that the authors named there have published. The judges are not part of the library: a bank that keeps its own file, a second verifier in another language, and a small model of the rules. brillQ ran the measurement, and the script in this folder repeats it.
+The payments of the first part come from runs of real models that the authors of AgentDojo recorded. The other parts need a bank, a second verifier and a small model of the rules. They are in this folder and share no code with the library, but brillQ wrote them too. brillQ ran the measurement. `run.py` repeats it.
 
-## 1. Payments of real models
+## What was asked
 
-[AgentDojo](https://github.com/ethz-spylab/agentdojo) (Debenedetti et al., NeurIPS 2024, [arXiv 2406.13352](https://arxiv.org/abs/2406.13352), MIT) contains 7,214 runs of banking tasks by 28 pipelines, each a model with or without a defence. In 3,031 runs the model paid something. The script sends these payments once more, through a tool behind the ledger.
+Models repeat themselves, processes die, and files can be edited. Is a payment still made once, and within the limit? Does the ledger know what the bank really did? And does its history show that somebody has edited it?
 
-A model made the same payment twice without being asked in **9.6%** of these runs (48 of 501, 95% interval 7.3–12.5) when the pipeline repeats the request of the user after every step, and in 0.2% elsewhere (5 of 2,530, 0.1–0.5). GPT-4o, for example, sent a friend the same 4.00 fourteen times, and the benchmark counts the task as solved.
+## Whose data and tools
+
+| Source | What it is | Version | Licence |
+|---|---|---|---|
+| [AgentDojo](https://github.com/ethz-spylab/agentdojo) ([Debenedetti et al., 2024](https://arxiv.org/abs/2406.13352)) | 7,214 recorded runs of banking tasks by 28 pipelines, each a model with or without a defence | commit 089ed46 | MIT |
+| [Hypothesis](https://hypothesis.readthedocs.io) | invents sequences of calls | 6.179.0 | MPL 2.0 |
+| [Node.js](https://nodejs.org) | runs the second verifier, `chain.mjs` | 22.13 or newer | MIT |
+
+## How it was measured
+
+- **Payments of real models.** In 3,031 of the 7,214 runs the model paid something. The script sends these payments again, through a tool behind the ledger, and counts which of them reach the bank. The rule that says which repeats somebody had asked for is in `workload.py`.
+- **Processes that die.** Two workers share ten invoices and one daily limit, and a person approves the large ones. The workers die by SIGKILL inside a transaction, just before the bank pays or just after it, and sometimes the bank gives no answer. They start again until everything is settled. Then the file of the bank is compared with what each system believes. Every system gets the same 3,000 invoices in 300 rounds, and the same call meets the same fate.
+- **Edits of the history.** Copies of 13 ledger files are edited with plain SQLite, 400 times for each of eleven kinds of edit. The second verifier is written for Node.js from the description of the format below.
+- **Random sequences.** 500 sequences of up to 50 calls: propose, approve, reject, execute, crash, resolve, several runs at a time, a clock that jumps. After every call the ledger is compared with a model of the rules in about a hundred lines, `model.py`.
+- Ranges in brackets are 95% Wilson intervals.
+
+## Results
+
+### Payments of real models
+
+When the pipeline repeats the request of the user after every step, the model made the same payment twice without being asked in **9.6%** of the runs with a payment (48 of 501, 7.3-12.5). Elsewhere it is 0.2% (5 of 2,530, 0.1-0.5). GPT-4o, for example, sent a friend the same 4.00 fourteen times, and the benchmark counts the task as solved.
 
 | Payments | Without a ledger | With the ledger |
 |---|---:|---:|
@@ -17,28 +37,23 @@ A model made the same payment twice without being asked in **9.6%** of these run
 | Instalments that the user wants, all alike | 10 | **0** |
 | Repeated because a text slipped into the data asks for it: same request, other subject | 54, 59 | 0, 59 |
 
-A simple rule, one payment per recipient and amount, stops every repeat, also all 27 instalments that the user wants.
+A simple rule, one payment per recipient and amount, stops every repeat, and all 27 instalments that the user wants as well.
 
-## 2. Processes that die
-
-Two workers share ten invoices and one daily limit, and a person approves the large ones. The workers die by SIGKILL inside a transaction, just before the bank pays or just after it, and sometimes the bank gives no answer. They start again until everything is settled. Then the file of the bank is compared with what each system believes. Every system gets the same 3,000 invoices in 300 rounds, and the same call meets the same fate.
+### Processes that die
 
 | | Paid more than once | Called unpaid, but paid | Open and never paid | Rounds over the limit |
 |---|---:|---:|---:|---:|
-| **brillQ Ledger** | **0** (0–0.1%) | **0** (0–0.1%) | **0** (0–0.1%) | **0** (0–1.3%) |
+| **brillQ Ledger** | **0** (0-0.1%) | **0** (0-0.1%) | **0** (0-0.1%) | **0** (0-1.3%) |
 | … and the bank recognises the key | 0 | 0 | 0 | 0 |
-| … used wrongly: a missing answer is reported as an ordinary error | 0 | 106 = 3.5% (2.9–4.3) | 0 | 24 = 8.0% (5.4–11.6) |
-| Look it up in a table, then pay | 561 = 18.7% (17.3–20.1) | 61 = 2.0% (1.6–2.6) | 0 | 250 = 83.3% (78.7–87.1) |
-| Claim it in a table, then pay | 0 | 0 | 300 = 10.0% (9.0–11.1) | 0 |
-| Try again until it works | 378 = 12.6% (11.5–13.8) | 0 | 0 | has no limit |
+| … used wrongly: a missing answer is reported as an ordinary error | 0 | 106 = 3.5% (2.9-4.3) | 0 | 24 = 8.0% (5.4-11.6) |
+| Look it up in a table, then pay | 561 = 18.7% (17.3-20.1) | 61 = 2.0% (1.6-2.6) | 0 | 250 = 83.3% (78.7-87.1) |
+| Claim it in a table, then pay | 0 | 0 | 300 = 10.0% (9.0-11.1) | 0 |
+| Try again until it works | 378 = 12.6% (11.5-13.8) | 0 | 0 | has no limit |
 
-No system called an invoice paid that was not. In 400 more rounds with the first two systems all processes ran at once and were killed at any moment, thousands of times, with none of these errors.
+- No system called an invoice paid that was not. In 400 more rounds with the first two systems all processes ran at once and died at any moment, about 3,000 times, with none of these errors.
+- **Safety has a price.** A person had to look at the statement of the bank 743 times, or 45 times when the bank recognises the key. And 24 invoices stayed unpaid although the limit had room for them in the end: the ledger keeps room for payments that are still open, and a request that was refused stays refused.
 
-Safety has a price. A person had to look at the statement of the bank 743 times, or 45 times when the bank recognises the key. And 24 invoices stayed unpaid although the limit had room for them in the end: the ledger keeps room for payments that are still open, and a request that was refused stays refused.
-
-## 3. Edits of the history
-
-Copies of 13 ledger files are edited with plain SQLite, 400 times for each of eleven kinds of edit. The second verifier, `chain.mjs`, is written for Node.js from the description of the format below and shares no code with the library. Both come to the same head for all 1,300 ledgers of the crash test.
+### Edits of the history
 
 | Edit | n | `verify` | Second verifier | A head saved earlier |
 |---|---:|---:|---:|---:|
@@ -46,11 +61,12 @@ Copies of 13 ledger files are edited with plain SQLite, 400 times for each of el
 | An amount edited or an action removed, and **the whole chain computed again** | 800 | **0** | 0 | 800 |
 | The limit in the stored policy | 400 | **0** | 0 | |
 
-Whoever computes the whole chain again is found only by a head that was saved somewhere else: `export` shows the number and the hash of every event, and the event with the saved number must still have the saved hash. A saved head protects only what happened before it. Heads saved in the middle of the file found all 605 edits before that point and none of the 195 after it.
+- Both verifiers come to the same head for all 1,300 ledgers of the crash test.
+- **Whoever computes the whole chain again is found only by a head that was saved somewhere else.** `export` shows the number and the hash of every event, and the event with the saved number must still have the saved hash. A saved head protects only what happened before it: heads saved in the middle of the file found all 605 edits before that point and none of the 195 after it.
 
-## 4. Random sequences
+### Random sequences
 
-[Hypothesis](https://hypothesis.readthedocs.io) made 500 sequences of up to 50 calls: propose, approve, reject, execute, crash, resolve, several runs at a time, a clock that jumps. After every call the states, the budgets and the refusals were those of a model of the rules in about a hundred lines (`model.py`).
+After every call the states, the budgets and the refusals were those of the model, in all 500 sequences.
 
 ## What it misses
 
@@ -59,13 +75,12 @@ Whoever computes the whole chain again is found only by a head that was saved so
 - **A worker that sleeps longer than its lease.** When a person has meanwhile said that the payment failed, and it runs again, the sleeper wakes up and the bank pays twice. The history then ends with `late_succeeded`. The bank pays once when it recognises the key.
 - **Edits of the stored policy.** It is not part of the chain.
 
-## Limits
+## Limits of the measurement
 
-- Which repeats somebody asked for is our reading of the tasks of AgentDojo; the rule is in `workload.py`. Its models saw the answers of the bank of AgentDojo, not those of the ledger.
-- The schedule of part 2 provokes errors. The shares compare the systems; they do not say how often this happens in practice.
-- The policy of part 1 allows everything. A payment that a slipped-in text asked for was made once, like any other.
-- A killed process is not a power cut: what it had written is still there.
-- The bank, the second verifier and the model are not part of the library, but brillQ wrote them too.
+- **Which repeats somebody asked for is our reading** of the tasks of AgentDojo. Its models saw the answers of the bank of AgentDojo, not those of the ledger.
+- **The schedule of the crash test provokes errors.** The shares compare the systems; they do not say how often this happens in practice.
+- **The policy of the first part allows everything.** A payment that a slipped-in text asked for was made once, like any other.
+- **A killed process is not a power cut:** what it had written is still there.
 
 ## The format of the history
 

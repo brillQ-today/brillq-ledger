@@ -60,6 +60,7 @@ GitHub runs the same checks for every pull request, on Linux with Python 3.10 to
 | [`ledger.py`](src/brillq_ledger/ledger.py) | The ledger: one SQLite file that records, decides, executes and audits agent actions |
 | [`policy.py`](src/brillq_ledger/policy.py) | Policies: which actions run on their own, which need a person, which are refused |
 | [`visual.py`](src/brillq_ledger/visual.py) | The picture and the report of a ledger: every action, who decided, what was spent, and whether the history holds |
+| [`validation/`](validation) | measurements on data made by others |
 | [`skills/`](skills) | the skill that teaches coding agents to use the library |
 | [`tests/`](tests) | the tests; `test_console.py` and `test_report.py` are the same in every brillQ library |
 | `_console.py`, `_stage.py` | terminal output and drawing, the same files in all ten brillQ libraries: please open an issue before you change them |
