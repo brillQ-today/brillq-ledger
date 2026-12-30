@@ -759,3 +759,64 @@ def test_ledger_is_usable_after_a_failed_transaction():
     with pytest.raises(ZeroDivisionError):
         ledger.propose("x")
     assert ledger.propose("x", {"a": 1}).status == APPROVED
+
+
+def test_cli_does_not_create_or_approve_a_missing_file(tmp_path, capsys):
+    missing = tmp_path / "typo.db"
+    assert main(["--db", str(missing), "verify"]) == 2
+    assert "no such file" in capsys.readouterr().err and not missing.exists()
+    policy = tmp_path / "policy.json"
+    policy.write_text("{", encoding="utf-8")
+    assert main(["--db", str(missing), "set-policy", str(policy)]) == 2
+    assert "not valid JSON" in capsys.readouterr().err
+    assert main(["--db", str(missing), "demo"]) == 0
+
+
+def test_cli_shows_agent_text_on_one_line(tmp_path, capsys):
+    db = str(tmp_path / "ledger.db")
+    with Ledger(db) as ledger:
+        action = ledger.propose("pay\n00000000  approved   safe", {"to": "\u202egpj"}, agent="bot\x1b[2J")
+    assert main(["--db", db, "pending"]) == 0
+    out = capsys.readouterr().out
+    assert len(out.splitlines()) == 1 and "\x1b" not in out and "pay\\n0000" in out
+    assert main(["--db", db, "show", action.id]) == 0
+    out = capsys.readouterr().out
+    assert "\\u202egpj" in out and "\u202e" not in out and "\x1b" not in out
+
+
+def test_cli_decisions_and_json(tmp_path, capsys):
+    db = str(tmp_path / "ledger.db")
+    clock = Clock()
+    ledger = Ledger(db, Policy(rules=[Rule("allow", action="go*")]), clock=clock)
+
+    def fail(act):
+        raise OutcomeUnknown("no answer")
+
+    lost = ledger.propose("go", amount=3)
+    with pytest.raises(InDoubt):
+        ledger.execute(lost.id, fail)
+    assert ledger.run("go_on", {}, lambda act: {"done": True}) == {"done": True}
+    waiting = ledger.propose("send", {"to": "a"})
+    ledger.close()
+
+    assert main(["--db", db, "recover"]) == 0
+    assert "nothing to show" in capsys.readouterr().out
+    assert main(["--db", db, "resolve", lost.id, "--outcome", "succeeded", "--by", "anna"]) == 0
+    assert main(["--db", db, "show", lost.id]) == 0
+    out = capsys.readouterr().out
+    assert "succeeded" in out and "error: no answer" in out and "runs: 1" in out and "resolved" in out
+    assert main(["--db", db, "--json", "show", lost.id]) == 0
+    assert json.loads(capsys.readouterr().out)["events"][-1]["actor"] == "anna"
+    assert main(["--db", db, "--json", "history", "--status", "succeeded"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert {a["action"] for a in listed} == {"go", "go_on"}
+    assert main(["--db", db, "show", next(a["id"] for a in listed if a["action"] == "go_on")]) == 0
+    assert 'result: {"done": true}' in capsys.readouterr().out
+    assert main(["--db", db, "budgets"]) == 0
+    assert "no budgets" in capsys.readouterr().out
+    assert main(["--db", db, "--json", "budgets"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert main(["--db", db, "expire"]) == 0  # the deadline of 2023 is long past
+    assert waiting.id in capsys.readouterr().out
+    assert main(["--db", db, "reject", waiting.id, "--by", "anna"]) == 1
+    assert "cannot be rejected" in capsys.readouterr().err

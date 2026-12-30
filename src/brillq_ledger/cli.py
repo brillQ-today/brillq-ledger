@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import __version__
 from ._console import echo, run_cli
@@ -19,9 +20,14 @@ def _time(value: float | None) -> str:
     return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def _visible(text: str) -> str:
+    """Text from an agent on one line, with control and direction characters written out, so it cannot pose as output."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
 def _line(action: Action) -> str:
     amount = f" {action.amount} {action.currency or ''}".rstrip() if action.amount is not None else ""
-    return f"{action.id}  {action.status:<10} {action.agent}: {action.action}{amount}  ({_time(action.created_at)})"
+    return _visible(f"{action.id}  {action.status:<10} {action.agent}: {action.action}{amount}  ({_time(action.created_at)})")
 
 
 def _show(action: Action) -> str:
@@ -33,7 +39,7 @@ def _show(action: Action) -> str:
         lines.append(f"  error: {action.error}")
     if action.result is not None:
         lines.append(f"  result: {json.dumps(action.result, ensure_ascii=False)[:300]}")
-    return "\n".join(lines)
+    return "\n".join(_visible(line) for line in lines)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -77,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "demo":
+        from . import demo
+
+        return demo.run()
+    if args.command != "set-policy" and not Path(args.db).exists():
+        raise FileNotFoundError(2, "No such file or directory", args.db)
     try:
         if args.command == "set-policy":
             with open(args.file, encoding="utf-8") as handle:
@@ -85,7 +97,7 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
         with Ledger(args.db) as ledger:
             return _run(ledger, args)
-    except (LedgerError, ValueError, OSError) as error:
+    except LedgerError as error:
         echo(f"brillq-ledger: {error}", file=sys.stderr)
         return 1
 
@@ -110,7 +122,7 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
         else:
             echo(_show(action))
             for event in ledger.events(action.id):
-                echo(f"  {_time(event['at'])}  {event['event']:<16} {event['actor']}")
+                echo(_visible(f"  {_time(event['at'])}  {event['event']:<16} {event['actor']}"))
     elif command == "approve":
         emit([ledger.approve(args.id, args.by, args.note, override_budget=args.override_budget)])
     elif command == "reject":
@@ -121,9 +133,10 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
         rows = ledger.budgets()
         if args.json:
             echo(json.dumps(rows, indent=2))
-        for row in rows if not args.json else []:
-            money = f"{row['spent']} of {row['limit']} {row['currency'] or ''}".rstrip() if row["limit"] else ""
-            count = f"{row['count']} of {row['max_count']} actions" if row["max_count"] else ""
+            return 0
+        for row in rows:
+            money = f"{row['spent']} of {row['limit']} {row['currency'] or ''}".rstrip() if row["limit"] is not None else ""
+            count = f"{row['count']} of {row['max_count']} actions" if row["max_count"] is not None else ""
             echo(f"{row['budget']}: {', '.join(p for p in (money, count) if p)} this {row['period']}")
         if not rows:
             echo("the stored policy has no budgets")
