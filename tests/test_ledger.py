@@ -604,6 +604,9 @@ def test_run_and_drain_report_what_did_not_run():
     "UPDATE events SET data = data || ' ' WHERE seq = 2",
     "UPDATE events SET prev_hash = hash WHERE seq = 2",
     "UPDATE events SET seq = -1 WHERE seq = 2; UPDATE events SET seq = 2 WHERE seq = 3; UPDATE events SET seq = 3 WHERE seq = -1",
+    "UPDATE events SET data = CAST(x'7bff7d' AS TEXT) WHERE seq = 2",
+    "UPDATE actions SET result = CAST(x'22ff22' AS TEXT) WHERE rowid = 1",
+    "UPDATE actions SET reason = CAST(reason AS BLOB) WHERE rowid = 1",
 ])
 def test_every_direct_edit_is_found(tmp_path, sql):
     path = tmp_path / "ledger.db"
@@ -619,6 +622,61 @@ def test_every_direct_edit_is_found(tmp_path, sql):
         ledger.propose("pay", {"n": 4}, amount=5, currency="EUR")
         assert not ledger.verify()[0], "a later event must not hide the edit"
     assert main(["--db", str(path), "verify"]) == 3
+
+
+def test_a_text_and_its_bytes_are_not_the_same(tmp_path):
+    path = tmp_path / "ledger.db"
+    with Ledger(path, open_policy()) as ledger:
+        ledger.propose("note", agent="b'x'")
+        raw = sqlite3.connect(path)
+        raw.executescript("UPDATE actions SET agent = x'78'")
+        raw.close()
+        assert not ledger.verify()[0]
+
+
+@pytest.mark.parametrize("sql", ["UPDATE sqlite_sequence SET seq = 1", "UPDATE sqlite_sequence SET seq = 'x'",
+                                 "DELETE FROM sqlite_sequence"])
+def test_a_changed_counter_is_found(tmp_path, sql):
+    path = tmp_path / "ledger.db"
+    with Ledger(path, open_policy()) as ledger:
+        ledger.run("note", {"n": 1}, lambda act: "ok")
+        raw = sqlite3.connect(path)
+        raw.executescript(sql)
+        raw.close()
+        assert ledger.verify() == (False, "the counter of events was changed")
+
+
+def test_verify_answers_when_the_file_is_damaged(tmp_path, capsys):
+    path = tmp_path / "ledger.db"
+    with Ledger(path, open_policy()) as ledger:
+        for n in range(200):
+            ledger.propose("note", {"n": n, "text": "x" * 200})
+        size = ledger._conn.execute("PRAGMA page_size").fetchone()[0]
+        page = ledger._conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'events'").fetchone()[0]
+    with path.open("r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xff" * size)
+    with Ledger(path) as ledger:
+        ok, message = ledger.verify()
+    assert not ok and message.startswith("the file is damaged: ")
+    assert main(["--db", str(path), "verify"]) == 3
+    assert "TAMPERED: the file is damaged" in capsys.readouterr().out
+
+
+def test_a_damaged_policy_is_named(tmp_path, capsys):
+    path = tmp_path / "ledger.db"
+    Ledger(path, open_policy()).close()
+    for text in ("{", "[]", '{"rules": [{"decision": "maybe"}]}', '{"rules": 5}'):
+        raw = sqlite3.connect(path)
+        raw.execute("UPDATE meta SET value = ?", (text,))
+        raw.commit()
+        raw.close()
+        with pytest.raises(LedgerError, match="policy stored in"):
+            Ledger(path)
+        assert main(["--db", str(path), "verify"]) == 1
+        assert "store it again" in capsys.readouterr().err
+    Ledger(path, open_policy()).close()
+    assert main(["--db", str(path), "verify"]) == 0
 
 
 def test_conditions_are_stored_as_a_decision_by_a_person(tmp_path):

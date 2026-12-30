@@ -238,6 +238,18 @@ def _event_hash(prev: str, event: Mapping[str, Any]) -> str:
     return hashlib.sha256((prev + payload).encode("utf-8")).hexdigest()
 
 
+def _as_stored(raw: bytes) -> str | bytes:
+    """A text of the database. Bytes that are no text stay bytes: the ledger never writes those."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+
+
+def _has_bytes(row: sqlite3.Row) -> bool:
+    return any(isinstance(value, bytes) for value in row)
+
+
 def _row_to_action(row: sqlite3.Row) -> Action:
     data = dict(row)
     data["args"] = json.loads(data["args"])
@@ -318,7 +330,10 @@ class Ledger:
 
     def _stored_policy(self) -> Policy | None:
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'policy'").fetchone()
-        return Policy.from_json(row["value"]) if row else None
+        try:
+            return Policy.from_json(row["value"]) if row else None
+        except (ValueError, TypeError, LookupError, AttributeError) as error:
+            raise LedgerError(f"the policy stored in {self.path} cannot be read ({error}); store it again") from error
 
     def _event(self, db: sqlite3.Connection, action_id: str, event: str, status: str, actor: str,
                data: Mapping[str, Any] | None = None) -> None:
@@ -732,16 +747,30 @@ class Ledger:
                 rows = self._conn.execute("SELECT * FROM events ORDER BY seq")
             return [{**dict(row), "data": json.loads(row["data"])} for row in rows.fetchall()]
 
+    def _snapshot(self) -> tuple[list[sqlite3.Row], dict[str, sqlite3.Row], Any]:
+        """All events, all actions and the counter of events at one moment, while other processes keep writing."""
+        with self._lock:
+            self._conn.text_factory = _as_stored
+            try:
+                self._conn.execute("BEGIN")
+                try:
+                    events = self._conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
+                    actions = {row["id"]: row for row in self._conn.execute("SELECT * FROM actions")}
+                    used = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+                finally:
+                    self._conn.execute("COMMIT")
+            finally:
+                self._conn.text_factory = str
+        return events, actions, used["seq"] if used else 0
+
     def verify(self) -> tuple[bool, str]:
         """Check the hash chain of the history and that every action is as its last event left it."""
-        with self._lock:
-            self._conn.execute("BEGIN")  # one snapshot, while other processes keep writing
-            try:
-                events = self._conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
-                actions = {row["id"]: row for row in self._conn.execute("SELECT * FROM actions")}
-                used = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
-            finally:
-                self._conn.execute("COMMIT")
+        try:
+            events, actions, counted = self._snapshot()
+        except sqlite3.DatabaseError as error:
+            if "locked" in str(error):
+                raise
+            return False, f"the file is damaged: {error}"
         prev = GENESIS
         last: dict[str, sqlite3.Row] = {}
         for expected_seq, event in enumerate(events, 1):
@@ -749,16 +778,17 @@ class Ledger:
                 return False, f"event {expected_seq} is missing"
             if event["prev_hash"] != prev:
                 return False, f"event {event['seq']} does not follow the previous event"
-            if _event_hash(prev, dict(event)) != event["hash"]:
+            if _has_bytes(event) or _event_hash(prev, dict(event)) != event["hash"]:
                 return False, f"event {event['seq']} was changed"
             prev = event["hash"]
             last[event["action_id"]] = event
-        if used is not None and used["seq"] > len(events):
-            return False, f"event {len(events) + 1} is missing"
+        if counted != len(events):
+            missing = isinstance(counted, int) and counted > len(events)
+            return False, f"event {len(events) + 1} is missing" if missing else "the counter of events was changed"
         for action_id, row in actions.items():
             if action_id not in last or last[action_id]["status"] != row["status"]:
                 return False, f"action {action_id} has status {row['status']} without a matching event"
-            if last[action_id]["state_hash"] != _state_hash(row):
+            if _has_bytes(row) or last[action_id]["state_hash"] != _state_hash(row):
                 return False, f"action {action_id} was changed without a matching event"
         for action_id in last:
             if action_id not in actions:
