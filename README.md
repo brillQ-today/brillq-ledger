@@ -141,11 +141,11 @@ brillq-ledger --db ledger.db verify     # 42 events, chain intact, head 9c1e...
 brillq-ledger --db ledger.db export > history.jsonl
 ```
 
-`verify` recomputes the hash chain and checks that the state of every action matches its last event.
+`verify` recomputes the hash chain and checks that every action is exactly as its last event left it.
 
 ## 🔧 How it works
 
-- `propose()` stores the request under an idempotency key (agent, action and arguments, or your own key) and decides it by the first matching rule. Allowed actions reserve their amount in the budgets at once; approved ones when the person approves.
+- `propose()` stores the request under an idempotency key (agent, action, arguments, amount and currency, or your own key) and decides it by the first matching rule. Allowed actions reserve their amount in the budgets at once; approved ones when the person approves.
 - `execute()` moves an action to `executing` with a lease inside a database transaction, runs the executor outside it, and records `succeeded` (budget spent), `failed` (budget released) or `unknown` (budget kept reserved).
 - Every write happens in one `BEGIN IMMEDIATE` transaction, so two processes cannot create or start the same action twice.
 - Budgets are counted per UTC day, ISO week, calendar month or in total, from reservations and spending.
@@ -160,9 +160,10 @@ brillq-ledger --db ledger.db export > history.jsonl
 
 ## ⚠️ Limitations
 
-- One SQLite file is the source of truth; for many writers across machines use a shared disk that supports SQLite locking, or one ledger service.
+- One SQLite file on a local disk is the source of truth for all processes of one machine. Do not put it on a network drive; for writers on several machines run one ledger service.
+- Tools are plain functions; wrap an async tool in a function that runs it to the end.
 - Amounts in different currencies are counted separately; there is no conversion.
-- The hash chain shows changes made to the file; it does not prevent someone with write access from replacing the whole file. Export the head hash (`verify`) to a separate place to detect that.
+- The hash chain shows changes made to the file; it does not prevent someone with write access from replacing the whole file or recomputing the chain. Export the head hash (`verify`) to a separate place to detect that.
 
 ## 📄 Licence
 

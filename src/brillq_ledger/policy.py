@@ -5,21 +5,33 @@ from __future__ import annotations
 import fnmatch
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 ALLOW = "allow"
 APPROVE = "approve"
 DENY = "deny"
 DECISIONS = (ALLOW, APPROVE, DENY)
+Amount = Decimal | int | float | str
 
 
-def _dec(value: Any) -> Decimal | None:
+def to_decimal(value: Amount | None) -> Decimal | None:
     if value is None or value == "":
         return None
-    return value if isinstance(value, Decimal) else Decimal(str(value))
+    try:
+        number = value if isinstance(value, Decimal) else Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError(f"an amount in the policy must be a number, got {value!r}") from None
+    if not number.is_finite():
+        raise ValueError(f"an amount in the policy must be a number, got {value!r}")
+    return number
+
+
+def _currency(value: str | None) -> str | None:
+    """``"eur"`` and ``"EUR"`` are one currency; an empty string is none."""
+    return (value.strip().upper() or None) if value is not None else None
 
 
 @dataclass(frozen=True)
@@ -42,8 +54,8 @@ class Rule:
     action: str = "*"
     agent: str = "*"
     category: str | None = None
-    min_amount: Decimal | None = None
-    max_amount: Decimal | None = None
+    min_amount: Amount | None = None
+    max_amount: Amount | None = None
     currency: str | None = None
     name: str = ""
     when: Callable[[Request], bool] | None = field(default=None, repr=False)
@@ -51,8 +63,8 @@ class Rule:
     def __post_init__(self) -> None:
         if self.decision not in DECISIONS:
             raise ValueError(f"decision must be one of {DECISIONS}, got {self.decision!r}")
-        self.min_amount = _dec(self.min_amount)
-        self.max_amount = _dec(self.max_amount)
+        self.min_amount = to_decimal(self.min_amount)
+        self.max_amount = to_decimal(self.max_amount)
 
     def matches(self, req: Request) -> bool:
         if not fnmatch.fnmatchcase(req.action, self.action):
@@ -61,11 +73,12 @@ class Rule:
             return False
         if self.category is not None and req.category != self.category:
             return False
-        if self.currency is not None and req.currency != self.currency:
+        if self.currency is not None and _currency(req.currency) != _currency(self.currency):
             return False
-        if self.min_amount is not None and (req.amount is None or req.amount < self.min_amount):
+        low, high = to_decimal(self.min_amount), to_decimal(self.max_amount)
+        if low is not None and (req.amount is None or req.amount < low):
             return False
-        if self.max_amount is not None and (req.amount is None or req.amount > self.max_amount):
+        if high is not None and (req.amount is None or req.amount > high):
             return False
         return self.when is None or bool(self.when(req))
 
@@ -79,9 +92,11 @@ class Budget:
 
     ``period`` is ``"day"``, ``"week"``, ``"month"`` or ``"total"``, counted in UTC.
     ``on_exceed`` is ``"deny"`` or ``"approve"`` (a person may still allow it).
+    With a ``currency`` only actions in that currency count, and those that name
+    no currency, so that a forgotten currency does not lift the limit.
     """
 
-    limit: Decimal | None = None
+    limit: Amount | None = None
     period: str = "day"
     currency: str | None = None
     max_count: int | None = None
@@ -92,7 +107,9 @@ class Budget:
     name: str = ""
 
     def __post_init__(self) -> None:
-        self.limit = _dec(self.limit)
+        self.limit = to_decimal(self.limit)
+        if self.limit is None and self.max_count is None:
+            raise ValueError("a budget needs a limit, a max_count or both")
         if self.period not in ("day", "week", "month", "total"):
             raise ValueError("period must be day, week, month or total")
         if self.on_exceed not in (DENY, APPROVE):
@@ -105,7 +122,8 @@ class Budget:
             return False
         if self.category is not None and req.category != self.category:
             return False
-        return not (self.limit is not None and self.currency is not None and req.currency != self.currency)
+        currency = _currency(req.currency)
+        return self.currency is None or currency is None or currency == _currency(self.currency)
 
     def period_start(self, now: float) -> float:
         if self.period == "total":
@@ -129,6 +147,10 @@ class Budget:
         return f"{' and '.join(parts)} per {self.period} for {self.action}"
 
 
+def _plain(fields: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: str(v) if isinstance(v, Decimal) else v for k, v in fields.items() if v is not None}
+
+
 @dataclass
 class Policy:
     rules: list[Rule] = field(default_factory=list)
@@ -136,14 +158,32 @@ class Policy:
     default: str = APPROVE
     approval_ttl: float | None = 24 * 3600
 
+    def __post_init__(self) -> None:
+        if self.default not in DECISIONS:
+            raise ValueError(f"default must be one of {DECISIONS}, got {self.default!r}")
+
     def decide(self, req: Request) -> tuple[str, str]:
         for rule in self.rules:
             if rule.matches(req):
                 return rule.decision, rule.label()
         return self.default, "default"
 
+    def to_dict(self) -> dict[str, Any]:
+        """The policy as plain data. A rule with ``when`` becomes "a person decides", since code cannot be stored."""
+        rules = []
+        for rule in self.rules:
+            data = _plain({**vars(rule), "when": None})
+            if rule.when is not None:
+                data.update(decision=APPROVE, name=f"{rule.label()} (condition known only to the program)")
+            rules.append(data)
+        return {"rules": rules, "budgets": [_plain(asdict(budget)) for budget in self.budgets],
+                "default": self.default, "approval_ttl": self.approval_ttl}
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Policy:
+        unknown = set(data) - {"rules", "budgets", "default", "approval_ttl"}
+        if unknown:
+            raise ValueError(f"unknown policy field: {', '.join(sorted(unknown))}")
         return cls(
             rules=[Rule(**rule) for rule in data.get("rules", [])],
             budgets=[Budget(**budget) for budget in data.get("budgets", [])],

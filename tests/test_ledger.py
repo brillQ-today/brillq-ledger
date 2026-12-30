@@ -1,7 +1,12 @@
+import contextlib
 import json
+import multiprocessing
+import os
 import sqlite3
 import threading
-from decimal import Decimal
+import time
+from datetime import datetime, timezone
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -20,6 +25,7 @@ from brillq_ledger import (
     InDoubt,
     InvalidState,
     Ledger,
+    LedgerError,
     OutcomeUnknown,
     Policy,
     Rule,
@@ -298,3 +304,458 @@ def test_cli(tmp_path, capsys):
     assert main(["--db", db, "export"]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert json.loads(lines[-1])["event"] == "approved"
+
+
+def open_policy(**budget):
+    budgets = [Budget(**{"limit": 1000, "currency": "EUR", **budget})]
+    return Policy(rules=[Rule("allow")], budgets=budgets)
+
+
+def test_missed_deadline_is_recorded_when_someone_tries_to_approve():
+    clock = Clock()
+    ledger = Ledger(clock=clock)
+    action = ledger.propose("send", {"to": "a"})
+    other = ledger.propose("send", {"to": "b"})
+    third = ledger.propose("send", {"to": "c"})
+    clock.now += 2 * DAY
+    with pytest.raises(InvalidState, match="expired"):
+        ledger.approve(action.id, by="anna")
+    assert ledger.get(action.id).status == EXPIRED
+    assert ledger.events(action.id)[-1]["event"] == "expired"
+    assert ledger.propose("send", {"to": "b"}).status == EXPIRED and ledger.get(other.id).status == EXPIRED
+    with pytest.raises(ActionRejected):
+        ledger.execute(third.id, lambda act: "x")
+    assert ledger.pending() == [] and ledger.verify()[0]
+
+
+def test_pending_lists_every_action_in_order_and_drops_overdue_ones():
+    clock = Clock()
+    ledger = Ledger(clock=clock)
+    ids = [ledger.propose("send", {"n": n}).id for n in range(1005)]
+    assert [a.id for a in ledger.pending()] == ids
+    clock.now += 2 * DAY
+    assert ledger.pending() == []
+
+
+def test_zero_ttl_means_no_time_to_approve_and_none_means_no_deadline():
+    clock = Clock()
+    ledger = Ledger(policy=Policy(approval_ttl=0), clock=clock)
+    assert ledger.propose("send").expires_at == clock.now
+    assert Ledger(policy=Policy(approval_ttl=None), clock=clock).propose("send").expires_at is None
+
+
+def test_run_after_the_lease_leaves_the_action_unknown():
+    clock = Clock()
+    ledger = Ledger(policy=open_policy(), clock=clock)
+    action = ledger.propose("pay", amount=5, currency="EUR")
+
+    def crash(act):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        ledger.execute(action.id, crash)
+    clock.now += 1000
+    with pytest.raises(InDoubt, match="may already have taken effect"):
+        ledger.execute(action.id, crash)
+    assert ledger.get(action.id).status == UNKNOWN
+    assert ledger.events(action.id)[-1]["event"] == "interrupted"
+    assert ledger.resolve(action.id, FAILED, by="anna").budget_state == "released"
+    with pytest.raises(InvalidState):
+        ledger.resolve(action.id, FAILED, by="anna")
+    with pytest.raises(ValueError):
+        ledger.resolve(action.id, "maybe", by="anna")
+
+
+def test_late_failure_does_not_undo_a_success():
+    clock = Clock()
+    ledger = Ledger(policy=open_policy(), clock=clock)
+    action = ledger.propose("pay", amount=5, currency="EUR", idempotent=True)
+
+    def slow(act):
+        clock.now += 1000
+        assert ledger.execute(action.id, lambda second: "paid") == "paid"
+        raise ConnectionError("no answer")
+
+    with pytest.raises(ConnectionError):
+        ledger.execute(action.id, slow)
+    after = ledger.get(action.id)
+    assert (after.status, after.result, after.budget_state) == (SUCCEEDED, "paid", "spent")
+    assert ledger.events(action.id)[-1]["event"] == "late_failed"
+    assert ledger.verify()[0]
+
+
+def test_late_success_counts_even_after_a_person_recorded_a_failure():
+    clock = Clock()
+    ledger = Ledger(policy=open_policy(), clock=clock)
+    action = ledger.propose("pay", amount=5, currency="EUR")
+
+    def slow(act):
+        clock.now += 1000
+        ledger.recover()
+        ledger.resolve(action.id, FAILED, by="anna")
+        return "paid"
+
+    assert ledger.execute(action.id, slow) == "paid"
+    after = ledger.get(action.id)
+    assert (after.status, after.budget_state) == (SUCCEEDED, "spent")
+
+
+def test_failed_repeat_of_an_unknown_run_stays_unknown():
+    ledger = Ledger(policy=open_policy())
+    action = ledger.propose("pay", amount=5, currency="EUR", idempotent=True)
+
+    def timeout(act):
+        raise OutcomeUnknown("no answer")
+
+    def refused(act):
+        raise ConnectionError("refused")
+
+    with pytest.raises(InDoubt):
+        ledger.execute(action.id, timeout)
+    with pytest.raises(ConnectionError):
+        ledger.execute(action.id, refused)
+    after = ledger.get(action.id)
+    assert (after.status, after.budget_state) == (UNKNOWN, "reserved")
+    assert ledger.execute(action.id, lambda act: "paid") == "paid"
+
+
+@pytest.mark.parametrize("amount", [-1, "-0.01", float("nan"), float("inf"), "ten", True])
+def test_amounts_that_would_defeat_a_limit_are_refused(amount):
+    ledger = Ledger(policy=open_policy())
+    with pytest.raises(ValueError, match="amount must be"):
+        ledger.propose("pay", amount=amount, currency="EUR")
+    assert ledger.history() == []
+
+
+def test_limit_holds_for_other_spellings_of_the_currency_and_for_none():
+    ledger = Ledger(policy=open_policy())
+    assert ledger.propose("pay", {"n": 1}, amount=1001, currency="eur").status == REJECTED
+    assert ledger.propose("pay", {"n": 2}, amount=1001).status == REJECTED
+    assert ledger.propose("pay", {"n": 3}, amount=600).status == APPROVED
+    assert ledger.propose("pay", {"n": 4}, amount=600, currency="EUR").status == REJECTED
+    assert ledger.propose("pay", {"n": 5}, amount=600, currency="USD").status == APPROVED
+    assert ledger.budgets()[0]["spent"] == "600"
+    counted = Ledger(policy=Policy(rules=[Rule("allow")], budgets=[Budget(max_count=1, currency="EUR")]))
+    assert [counted.propose("pay", {"n": n}, amount=1, currency=c).status
+            for n, c in enumerate(["USD", "EUR", "EUR"])] == [APPROVED, APPROVED, REJECTED]
+
+
+def test_limit_does_not_depend_on_the_decimal_precision_of_the_program():
+    ledger = Ledger(policy=open_policy())
+    with localcontext() as context:
+        context.prec = 4
+        assert ledger.propose("pay", {"n": 1}, amount="999.90", currency="EUR").status == APPROVED
+        assert ledger.propose("pay", {"n": 2}, amount="0.11", currency="EUR").status == REJECTED
+        assert ledger.propose("pay", {"n": 3}, amount="0.10", currency="EUR").status == APPROVED
+    assert ledger.budgets()[0]["spent"] == "1000.00"
+
+
+@pytest.mark.parametrize("period, inside, outside", [
+    ("day", "2026-03-29T00:00:00", "2026-03-28T23:59:59.900"),
+    ("week", "2026-12-28T00:00:00", "2026-12-27T23:59:59.900"),
+    ("month", "2028-02-01T00:00:00", "2028-01-31T23:59:59.900"),
+])
+def test_periods_begin_at_midnight_utc(period, inside, outside):
+    def at(text):
+        return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()
+
+    clock = Clock(at(outside))
+    ledger = Ledger(policy=open_policy(period=period), clock=clock)
+    assert ledger.propose("pay", {"n": 1}, amount=1000, currency="EUR").status == APPROVED
+    assert ledger.propose("pay", {"n": 2}, amount=1, currency="EUR").status == REJECTED
+    clock.now = at(inside)
+    assert ledger.propose("pay", {"n": 3}, amount=1000, currency="EUR").status == APPROVED
+
+
+def test_equal_numbers_are_one_request_and_another_amount_is_another():
+    ledger = Ledger(policy=open_policy())
+    first = ledger.propose("pay", {"to": "a", "sum": [40]}, amount=40, currency="EUR")
+    for same in (40.0, Decimal("40.00")):
+        assert ledger.propose("pay", {"to": "a", "sum": [same]}, amount=same, currency="EUR").id == first.id
+    other = ledger.propose("pay", {"to": "a", "sum": [40]}, amount=400, currency="EUR")
+    assert other.id != first.id and other.amount == 400
+    with localcontext() as context:
+        context.prec = 4
+        assert Ledger.make_key("a", "pay", {"n": 123456.01}) != Ledger.make_key("a", "pay", {"n": 123456.02})
+    assert Ledger.make_key("a", "x", {"s": {"b", "a", "c"}}) == Ledger.make_key("a", "x", {"s": ["a", "b", "c"]})
+    assert Ledger.make_key("a", "x", {"n": float("inf")}) != Ledger.make_key("a", "x", {"n": 1})
+
+
+def test_argument_without_a_stable_text_is_refused():
+    ledger = Ledger(policy=open_policy())
+
+    class Bank:
+        @ledger.guard()
+        def pay(self, to):
+            raise AssertionError("must not run")
+
+    with pytest.raises(TypeError, match="cannot be recorded"):
+        Bank().pay("a")
+
+
+def test_guard_passes_the_arguments_as_they_were_given():
+    ledger = Ledger(policy=open_policy())
+
+    @ledger.guard(amount="amount", currency="currency")
+    def pay(*to, **details):
+        return [list(to), sorted(details), type(details["amount"]).__name__]
+
+    assert pay("a", "b", amount=Decimal("1.50"), currency="EUR") == [["a", "b"], ["amount", "currency"], "Decimal"]
+    assert (ledger.history()[0].amount, ledger.history()[0].currency) == (Decimal("1.50"), "EUR")
+
+    @ledger.guard("pay_all", amount=lambda values: sum(values["parts"]), currency=lambda values: "EUR")
+    def pay_all(parts):
+        return "paid"
+
+    assert pay_all([1, 2]) == "paid" and ledger.get(ledger.history()[0].id).amount == 3
+
+
+def test_guard_refuses_what_it_cannot_control():
+    ledger = Ledger(policy=open_policy())
+
+    def pay(to, amount):
+        return "paid"
+
+    async def pay_async(to):
+        return "paid"
+
+    with pytest.raises(ValueError, match="no argument 'amuont'"):
+        ledger.guard(amount="amuont")(pay)
+    with pytest.raises(TypeError, match="plain functions"):
+        ledger.guard()(pay_async)
+    action = ledger.propose("pay", {"to": "a"})
+    with pytest.raises(TypeError, match="plain functions"):
+        ledger.execute(action.id, pay_async)
+    assert ledger.get(action.id).attempts == 0
+
+    def started(act):
+        yield 1
+
+    with pytest.raises(InDoubt, match="unfinished generator"):
+        ledger.execute(action.id, lambda act: started(act))
+
+
+class Awkward:
+    def __repr__(self):
+        raise RuntimeError("no text")
+
+
+@pytest.mark.parametrize("result, stored", [
+    ({(1, 2): "x"}, "{(1, 2): 'x'}"), ("\ud800", "?"), (Awkward(), "<Awkward>"), ({"d": Decimal("1.5")}, {"d": "1.5"}),
+])
+def test_any_result_is_recorded_as_success(result, stored):
+    ledger = Ledger(policy=open_policy())
+    action = ledger.propose("pay")
+    assert ledger.execute(action.id, lambda act: result) == stored
+    assert ledger.get(action.id).status == SUCCEEDED
+
+
+def test_error_without_text_is_recorded():
+    class Silent(Exception):
+        def __str__(self):
+            raise RuntimeError
+
+    def fail(act):
+        raise Silent
+
+    ledger = Ledger(policy=open_policy())
+    action = ledger.propose("pay")
+    with pytest.raises(Silent):
+        ledger.execute(action.id, fail)
+    assert ledger.get(action.id).error == "Silent: no message"
+
+
+def test_run_and_drain_report_what_did_not_run():
+    ledger = Ledger(policy=payments_policy())
+    with pytest.raises(ActionRejected):
+        ledger.run("pay", {}, lambda act: "x", amount=20_000, currency="EUR")
+    with pytest.raises(LedgerError, match="no action"):
+        ledger.get("missing")
+    first = ledger.propose("pay", {"n": 1}, amount=100, currency="EUR")
+    ledger.propose("search_web", {"q": 1})
+
+    def fail(act):
+        raise ConnectionError("down")
+
+    [(action, error)] = ledger.drain({"pay": fail})
+    assert action.id == first.id and isinstance(error, ConnectionError)
+    ledger.propose("pay", {"n": 2}, amount=100, currency="EUR")
+    ledger.propose("pay", {"n": 3}, amount=100, currency="EUR")
+    with pytest.raises(BudgetExceeded):
+        ledger.execute(first.id, lambda act: "x", retry_failed=True)
+    assert ledger.get(first.id).status == FAILED
+    waiting = ledger.propose("other")
+    with pytest.raises(ApprovalRequired):
+        ledger.execute(waiting.id, lambda act: "x")
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE actions SET amount = '1' WHERE rowid = 1",
+    "UPDATE actions SET args = '{}' WHERE rowid = 3",
+    "UPDATE actions SET result = '\"forged\"' WHERE rowid = 1",
+    "UPDATE actions SET budget_state = 'none' WHERE rowid = 1",
+    "UPDATE actions SET decided_by = 'mallory' WHERE rowid = 2",
+    "DELETE FROM actions WHERE rowid = 1",
+    "DELETE FROM events",
+    "DELETE FROM events WHERE seq = (SELECT MAX(seq) FROM events); DELETE FROM actions WHERE rowid = 3",
+    "UPDATE events SET data = '{broken' WHERE seq = 2",
+    "UPDATE events SET data = data || ' ' WHERE seq = 2",
+    "UPDATE events SET prev_hash = hash WHERE seq = 2",
+    "UPDATE events SET seq = -1 WHERE seq = 2; UPDATE events SET seq = 2 WHERE seq = 3; UPDATE events SET seq = 3 WHERE seq = -1",
+])
+def test_every_direct_edit_is_found(tmp_path, sql):
+    path = tmp_path / "ledger.db"
+    with Ledger(path, open_policy()) as ledger:
+        for n in range(2):
+            ledger.run("pay", {"n": n}, lambda act: "ok", amount=5, currency="EUR")
+        ledger.propose("pay", {"n": 3}, amount=5, currency="EUR")
+        assert ledger.verify()[0]
+        raw = sqlite3.connect(path)
+        raw.executescript(sql)
+        raw.close()
+        assert not ledger.verify()[0]
+        ledger.propose("pay", {"n": 4}, amount=5, currency="EUR")
+        assert not ledger.verify()[0], "a later event must not hide the edit"
+    assert main(["--db", str(path), "verify"]) == 3
+
+
+def test_conditions_are_stored_as_a_decision_by_a_person(tmp_path):
+    path = tmp_path / "ledger.db"
+    policy = Policy(rules=[Rule("allow", action="pay", when=lambda req: req.args["to"] == "acme")],
+                    budgets=[Budget(limit=100, currency="EUR")])
+    program = Ledger(path, policy)
+    assert program.propose("pay", {"to": "acme"}, amount=10, currency="EUR").status == APPROVED
+    big = program.propose("pay", {"to": "globex"}, amount=95, currency="EUR")
+    assert big.status == PENDING
+    command_line = Ledger(path)
+    with pytest.raises(BudgetExceeded):
+        command_line.approve(big.id, by="anna")
+    assert command_line.propose("pay", {"to": "acme"}, amount=1, currency="EUR").status == PENDING
+
+
+@pytest.mark.parametrize("data, message", [
+    ({"budget": []}, "unknown policy field: budget"),
+    ({"budgets": [{"period": "day"}]}, "needs a limit"),
+    ({"budgets": [{"limit": "lots"}]}, "must be a number"),
+    ({"budgets": [{"limit": "NaN"}]}, "must be a number"),
+    ({"budgets": [{"limit": 1, "period": "year"}]}, "period must be"),
+    ({"budgets": [{"limit": 1, "on_exceed": "ask"}]}, "on_exceed must be"),
+    ({"rules": [{"decision": "maybe"}]}, "decision must be"),
+    ({"default": "ask"}, "default must be"),
+])
+def test_mistakes_in_a_policy_are_reported(data, message):
+    with pytest.raises(ValueError, match=message):
+        Policy.from_dict(data)
+
+
+def test_rules_and_budgets_match_agent_category_and_currency():
+    policy = Policy(rules=[Rule("deny", agent="intern*"), Rule("allow", category="food", currency="eur", min_amount=1)],
+                    budgets=[Budget(max_count=1, agent="cook", name="one meal"), Budget(limit=5, category="food")])
+    ledger = Ledger(policy=policy)
+    assert ledger.propose("buy", agent="intern-1").status == REJECTED
+    assert ledger.propose("buy", agent="cook", category="food", currency="EUR", amount=2).status == APPROVED
+    over = ledger.propose("buy", {"n": 2}, agent="cook", category="food", currency="EUR", amount=2)
+    assert over.status == REJECTED and "one meal" in over.reason
+    assert ledger.propose("buy", agent="waiter", category="food", currency="USD", amount=2).status == PENDING
+    assert ledger.propose("buy", agent="waiter", category="food", currency="EUR", amount="0.5").status == PENDING
+    assert ledger.propose("buy", agent="waiter", category="tools").status == PENDING
+    assert [a.agent for a in ledger.history(agent="cook", oldest_first=True)] == ["cook", "cook"]
+
+
+def _worker(path, log, start, results):
+    policy = Policy(rules=[Rule("allow")], budgets=[Budget(limit=100, currency="EUR", period="total")])
+    start.wait()
+    try:
+        with Ledger(path, policy) as ledger:
+            for n in range(30):
+                with contextlib.suppress(LedgerError):
+                    ledger.run("pay", {"n": n}, lambda act: _append(log, act.args["n"]), amount=5, currency="EUR")
+        results.put("ok")
+    except Exception as error:
+        results.put(repr(error))
+
+
+def _append(log, number):
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(f"{number}\n")
+
+
+def test_processes_started_together_pay_each_invoice_once_within_the_limit(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    path, log = str(tmp_path / "ledger.db"), str(tmp_path / "log.txt")
+    start, results = context.Event(), context.Queue()
+    workers = [context.Process(target=_worker, args=(path, log, start, results)) for _ in range(4)]
+    for worker in workers:
+        worker.start()
+    start.set()
+    assert [results.get(timeout=60) for _ in workers] == ["ok"] * 4
+    for worker in workers:
+        worker.join()
+    paid = (tmp_path / "log.txt").read_text(encoding="utf-8").split()
+    assert len(paid) == len(set(paid)) == 20
+    with Ledger(path) as ledger:
+        assert ledger.verify()[0] and ledger.budgets()[0]["spent"] == "100"
+
+
+def _die_while_paying(path, log):
+    def pay(act):
+        _append(log, "sent")
+        os._exit(9)
+
+    Ledger(path, open_policy(), lease=0.05).run("pay", {"n": 1}, pay, amount=5, currency="EUR")
+
+
+def test_process_that_dies_while_paying_leaves_a_question_for_a_person(tmp_path):
+    path, log = str(tmp_path / "ledger.db"), str(tmp_path / "log.txt")
+    worker = multiprocessing.get_context("spawn").Process(target=_die_while_paying, args=(path, log))
+    worker.start()
+    worker.join()
+    assert worker.exitcode == 9
+    time.sleep(0.1)
+    with Ledger(path) as ledger:
+        with pytest.raises(InDoubt):
+            ledger.run("pay", {"n": 1}, lambda act: _append(log, "again"), amount=5, currency="EUR")
+        [action] = ledger.history()
+        assert (action.status, action.budget_state) == (UNKNOWN, "reserved") and ledger.verify()[0]
+    assert (tmp_path / "log.txt").read_text(encoding="utf-8") == "sent\n"
+
+
+def test_opening_waits_while_another_process_holds_the_file(tmp_path):
+    path = tmp_path / "ledger.db"
+    raw = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    raw.execute("CREATE TABLE other (x)")
+    raw.execute("BEGIN EXCLUSIVE")
+    release = threading.Timer(0.3, lambda: raw.execute("COMMIT"))
+    release.start()
+    with Ledger(path) as ledger:
+        assert ledger.verify()[0]
+    release.join()
+    raw.close()
+
+
+def test_verify_is_right_while_others_write(tmp_path):
+    path = tmp_path / "ledger.db"
+    reader, writer = Ledger(path, open_policy()), Ledger(path)
+    stop = threading.Event()
+
+    def write():
+        n = 0
+        while not stop.is_set():
+            writer.propose("note", {"n": n})
+            n += 1
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    try:
+        seen = [reader.verify() for _ in range(150)]
+    finally:
+        stop.set()
+        thread.join()
+    assert [message for ok, message in seen if not ok] == []
+
+
+def test_ledger_is_usable_after_a_failed_transaction():
+    ledger = Ledger(policy=Policy(rules=[Rule("allow", when=lambda req: 1 / len(req.args) > 0)]))
+    with pytest.raises(ZeroDivisionError):
+        ledger.propose("x")
+    assert ledger.propose("x", {"a": 1}).status == APPROVED

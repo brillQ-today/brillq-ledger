@@ -6,18 +6,19 @@ import functools
 import hashlib
 import inspect
 import json
+import re
 import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any
 
-from .policy import ALLOW, APPROVE, DENY, Budget, Policy, Request
+from .policy import ALLOW, APPROVE, DENY, Budget, Policy, Request, to_decimal
 
 PENDING = "pending"
 APPROVED = "approved"
@@ -50,13 +51,15 @@ CREATE TABLE IF NOT EXISTS actions (
     finished_at REAL,
     lease_until REAL,
     attempts INTEGER NOT NULL DEFAULT 0,
+    in_doubt INTEGER NOT NULL DEFAULT 0,
     result TEXT,
     error TEXT,
     budget_state TEXT NOT NULL DEFAULT 'none',
     reserved_at REAL
 );
 CREATE INDEX IF NOT EXISTS actions_status ON actions(status);
-CREATE INDEX IF NOT EXISTS actions_reserved ON actions(budget_state, reserved_at);
+CREATE INDEX IF NOT EXISTS actions_reserved
+    ON actions(budget_state, reserved_at, agent, action, category, currency, amount);
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     action_id TEXT NOT NULL,
@@ -65,6 +68,7 @@ CREATE TABLE IF NOT EXISTS events (
     actor TEXT NOT NULL,
     at REAL NOT NULL,
     data TEXT NOT NULL,
+    state_hash TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
     hash TEXT NOT NULL
 );
@@ -135,6 +139,7 @@ class Action:
     error: str | None
     budget_state: str
     reserved_at: float | None
+    in_doubt: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -142,8 +147,95 @@ class Action:
         return data
 
 
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+_ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+>")
+
+
+def _encode(value: Any) -> Any:
+    """JSON form of an argument that JSON has no type for; it must be the same every time."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=_canonical)
+    text = str(value)
+    if _ADDRESS.search(text):
+        raise TypeError(f"an argument of type {type(value).__name__} cannot be recorded: its text differs "
+                        "from run to run, so a repeated request would not be recognised")
+    return text
+
+
+def _canonical(value: Any, default: Callable[[Any], Any] = _encode) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, default=default, separators=(",", ":"))
+
+
+def _storable(value: Any) -> str:
+    """JSON text of a result. The action has already run, so this never fails."""
+    try:
+        text = _canonical(value, default=str)
+    except Exception:
+        try:
+            text = _canonical(repr(value))
+        except Exception:
+            text = _canonical(f"<{type(value).__name__}>")
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _message(error: BaseException) -> str:
+    try:
+        text = str(error)
+    except Exception:
+        text = "no message"
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _amount(value: Decimal | float | str | int | None) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        amount = Decimal(str(value).strip())
+    except InvalidOperation:
+        raise ValueError(f"amount must be a number, got {value!r}") from None
+    if not amount.is_finite() or amount < 0:
+        raise ValueError(f"amount must be zero or more, got {value!r}")
+    if -1 < amount.adjusted() < 30 and amount == amount.to_integral_value():
+        return Decimal(f"{amount:f}")
+    return amount
+
+
+def _same_numbers(value: Any) -> Any:
+    """The value with 40.0 and Decimal("40") written as 40, so that equal requests get equal keys."""
+    if isinstance(value, (float, Decimal)):
+        number = Decimal(str(value))
+        if not number.is_finite() or number.adjusted() > 30:
+            return value
+        return int(number) if number == number.to_integral_value() else f"{number:f}".rstrip("0")
+    if isinstance(value, Mapping):
+        return {key: _same_numbers(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_same_numbers(item) for item in value]
+    return value
+
+
+def _needs_event_loop(fn: Callable[..., Any]) -> bool:
+    return any(inspect.iscoroutinefunction(f) or inspect.isasyncgenfunction(f) or inspect.isgeneratorfunction(f)
+               for f in (fn, type(fn).__call__))
+
+
+def _refuse_async(fn: Callable[..., Any]) -> None:
+    if _needs_event_loop(fn):
+        raise TypeError("the ledger runs plain functions; wrap an async function or a generator in a function "
+                        "that runs it to the end (for example with asyncio.run)")
+
+
+def _request(action: Action) -> Request:
+    return Request(action.agent, action.action, action.args, action.amount, action.currency, action.category)
+
+
+def _state_hash(row: sqlite3.Row) -> str:
+    return hashlib.sha256(_canonical(dict(row)).encode("utf-8")).hexdigest()
+
+
+def _event_hash(prev: str, event: Mapping[str, Any]) -> str:
+    fields = ("seq", "action_id", "event", "status", "actor", "at", "data", "state_hash")
+    payload = _canonical({name: event[name] for name in fields})
+    return hashlib.sha256((prev + payload).encode("utf-8")).hexdigest()
 
 
 def _row_to_action(row: sqlite3.Row) -> Action:
@@ -151,6 +243,7 @@ def _row_to_action(row: sqlite3.Row) -> Action:
     data["args"] = json.loads(data["args"])
     data["amount"] = None if data["amount"] is None else Decimal(data["amount"])
     data["idempotent"] = bool(data["idempotent"])
+    data["in_doubt"] = bool(data["in_doubt"])
     data["result"] = None if data["result"] is None else json.loads(data["result"])
     return Action(**data)
 
@@ -178,14 +271,25 @@ class Ledger:
         self._conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=30000")
+            self._enable_wal()
         self._conn.executescript(SCHEMA)
         self.policy = policy or self._stored_policy() or Policy()
         if policy is not None:
             self._store_policy(policy)
 
     # ------------------------------------------------------------------ plumbing
+
+    def _enable_wal(self) -> None:
+        # SQLite does not wait for other processes while it switches the journal mode.
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.01)
 
     def close(self) -> None:
         self._conn.close()
@@ -202,24 +306,15 @@ class Ledger:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
+                self._conn.execute("COMMIT")
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
                 raise
-            self._conn.execute("COMMIT")
 
     def _store_policy(self, policy: Policy) -> None:
-        if any(rule.when is not None for rule in policy.rules):
-            return
-        data = {
-            "rules": [{k: (str(v) if isinstance(v, Decimal) else v) for k, v in asdict(rule).items()
-                       if k != "when" and v is not None} for rule in policy.rules],
-            "budgets": [{k: (str(v) if isinstance(v, Decimal) else v) for k, v in asdict(budget).items()
-                         if v is not None} for budget in policy.budgets],
-            "default": policy.default,
-            "approval_ttl": policy.approval_ttl,
-        }
         with self._tx() as db:
-            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('policy', ?)", (json.dumps(data),))
+            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('policy', ?)", (json.dumps(policy.to_dict()),))
 
     def _stored_policy(self) -> Policy | None:
         row = self._conn.execute("SELECT value FROM meta WHERE key = 'policy'").fetchone()
@@ -227,18 +322,18 @@ class Ledger:
 
     def _event(self, db: sqlite3.Connection, action_id: str, event: str, status: str, actor: str,
                data: Mapping[str, Any] | None = None) -> None:
-        row = db.execute("SELECT seq, hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-        prev = row["hash"] if row else GENESIS
-        seq = (row["seq"] if row else 0) + 1
-        at = self.clock()
-        payload = _canonical({"seq": seq, "action_id": action_id, "event": event, "status": status,
-                              "actor": actor, "at": at, "data": data or {}})
-        digest = hashlib.sha256((prev + payload).encode("utf-8")).hexdigest()
-        db.execute(
-            "INSERT INTO events(seq, action_id, event, status, actor, at, data, prev_hash, hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (seq, action_id, event, status, actor, at, _canonical(data or {}), prev, digest),
-        )
+        """Append to the history. Call it after the action has its final state in this transaction."""
+        last = db.execute("SELECT hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        # The counter survives deleted rows, so a removed tail leaves a gap instead of being filled again.
+        used = db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+        prev = last["hash"] if last else GENESIS
+        row = db.execute("SELECT * FROM actions WHERE id = ?", (action_id,)).fetchone()
+        record = {"seq": (used["seq"] if used else 0) + 1, "action_id": action_id, "event": event, "status": status,
+                  "actor": actor, "at": self.clock(), "data": _canonical(data or {}), "state_hash": _state_hash(row),
+                  "prev_hash": prev}
+        record["hash"] = _event_hash(prev, record)
+        db.execute(f"INSERT INTO events({', '.join(record)}) VALUES ({', '.join('?' * len(record))})",
+                   tuple(record.values()))
 
     def _load(self, db: sqlite3.Connection, action_id: str) -> Action:
         row = db.execute("SELECT * FROM actions WHERE id = ? OR key = ?", (action_id, action_id)).fetchone()
@@ -250,25 +345,34 @@ class Ledger:
         names = ", ".join(f"{name} = ?" for name in fields)
         db.execute(f"UPDATE actions SET {names} WHERE id = ?", (*fields.values(), action_id))
 
+    def _overdue(self, action: Action, now: float) -> bool:
+        return action.status == PENDING and action.expires_at is not None and now > action.expires_at
+
+    def _expire(self, db: sqlite3.Connection, action_id: str, now: float) -> Action:
+        self._set(db, action_id, status=EXPIRED, decided_at=now, decided_by="policy",
+                  reason="no decision before the deadline")
+        self._event(db, action_id, "expired", EXPIRED, "policy")
+        return self._load(db, action_id)
+
     # ------------------------------------------------------------------ budgets
 
     def _usage(self, db: sqlite3.Connection, budget: Budget, now: float) -> tuple[Decimal, int]:
         start = budget.period_start(now)
         rows = db.execute(
-            "SELECT agent, action, args, amount, currency, category FROM actions "
-            "WHERE budget_state IN ('reserved', 'spent') AND reserved_at >= ?",
+            "SELECT agent, action, category, currency, amount, COUNT(*) AS n FROM actions "
+            "WHERE budget_state IN ('reserved', 'spent') AND reserved_at >= ? "
+            "GROUP BY agent, action, category, currency, amount",
             (start if start != float("-inf") else -1e300,),
         ).fetchall()
         total = Decimal(0)
         count = 0
-        for row in rows:
-            req = Request(row["agent"], row["action"], {}, None if row["amount"] is None else Decimal(row["amount"]),
-                          row["currency"], row["category"])
-            if not budget.applies(req):
-                continue
-            count += 1
-            if req.amount is not None and (budget.currency is None or req.currency == budget.currency):
-                total += req.amount
+        with localcontext() as context:
+            context.prec, context.rounding = 100, ROUND_CEILING  # a limit is never missed by rounding
+            for row in rows:
+                amount = None if row["amount"] is None else Decimal(row["amount"])
+                if budget.applies(Request(row["agent"], row["action"], {}, amount, row["currency"], row["category"])):
+                    count += row["n"]
+                    total += (amount or 0) * row["n"]
         return total, count
 
     def _exceeded(self, db: sqlite3.Connection, req: Request, now: float) -> list[Budget]:
@@ -277,7 +381,11 @@ class Ledger:
             if not budget.applies(req):
                 continue
             total, count = self._usage(db, budget, now)
-            if (budget.limit is not None and req.amount is not None and total + req.amount > budget.limit) or (budget.max_count is not None and count + 1 > budget.max_count):
+            with localcontext() as context:
+                context.prec, context.rounding = 100, ROUND_CEILING
+                limit = to_decimal(budget.limit)
+                money = limit is not None and req.amount is not None and total + req.amount > limit
+            if money or (budget.max_count is not None and count + 1 > budget.max_count):
                 over.append(budget)
         return over
 
@@ -298,8 +406,11 @@ class Ledger:
     # ------------------------------------------------------------------ proposing and deciding
 
     @staticmethod
-    def make_key(agent: str, action: str, args: Mapping[str, Any]) -> str:
-        return hashlib.sha256(_canonical([agent, action, args]).encode("utf-8")).hexdigest()[:32]
+    def make_key(agent: str, action: str, args: Mapping[str, Any], amount: Decimal | float | str | int | None = None,
+                 currency: str | None = None) -> str:
+        """The key of a request. Equal numbers give equal keys, whether written as 40, 40.0 or Decimal("40")."""
+        parts = [agent, action, args, _amount(amount), currency]
+        return hashlib.sha256(_canonical(_same_numbers(parts)).encode("utf-8")).hexdigest()[:32]
 
     def propose(
         self,
@@ -315,19 +426,20 @@ class Ledger:
     ) -> Action:
         """Record an action an agent wants to take and decide it by the policy.
 
-        The same ``key`` (by default derived from agent, action and arguments)
-        always returns the same record, so an agent that repeats itself cannot
-        create a second payment or a second e-mail.
+        The same ``key`` (by default derived from agent, action, arguments,
+        amount and currency) always returns the same record, so an agent that
+        repeats itself cannot create a second payment or a second e-mail.
         """
         args = dict(args or {})
-        amount_dec = None if amount is None else Decimal(str(amount))
-        key = key or self.make_key(agent, action, args)
+        amount_dec = _amount(amount)
+        key = key or self.make_key(agent, action, args, amount_dec, currency)
         req = Request(agent, action, args, amount_dec, currency, category)
         with self._tx() as db:
             existing = db.execute("SELECT * FROM actions WHERE key = ?", (key,)).fetchone()
-            if existing is not None:
-                return _row_to_action(existing)
             now = self.clock()
+            if existing is not None:
+                known = _row_to_action(existing)
+                return self._expire(db, known.id, now) if self._overdue(known, now) else known
             decision, rule = self.policy.decide(req)
             reason = f"rule '{rule}'"
             if decision == ALLOW:
@@ -337,7 +449,8 @@ class Ledger:
                     reason = "budget '" + "', '".join(b.label() for b in over) + "' would be exceeded"
             status = {ALLOW: APPROVED, APPROVE: PENDING, DENY: REJECTED}[decision]
             action_id = uuid.uuid4().hex
-            expires = now + self.policy.approval_ttl if status == PENDING and self.policy.approval_ttl else None
+            ttl = self.policy.approval_ttl
+            expires = now + ttl if status == PENDING and ttl is not None else None
             db.execute(
                 "INSERT INTO actions(id, key, agent, action, args, amount, currency, category, idempotent, "
                 "status, rule, reason, created_at, decided_at, decided_by, expires_at, budget_state, reserved_at) "
@@ -349,33 +462,38 @@ class Ledger:
             )
             self._event(db, action_id, "proposed", status, agent,
                         {"action": action, "args": args, "amount": None if amount_dec is None else str(amount_dec),
-                         "currency": currency, "category": category, "decision": decision, "reason": reason})
+                         "currency": currency, "category": category, "key": key, "idempotent": idempotent,
+                         "decision": decision, "reason": reason})
             return self._load(db, action_id)
 
     def approve(self, action_id: str, by: str, note: str = "", *, override_budget: bool = False) -> Action:
         """A person approves a pending action. Budgets are checked again at this moment."""
         with self._tx() as db:
             action = self._load(db, action_id)
-            if action.status != PENDING:
-                raise InvalidState(f"action {action.id} is {action.status}, not pending")
             now = self.clock()
-            if action.expires_at is not None and now > action.expires_at:
-                self._set(db, action.id, status=EXPIRED, decided_at=now, decided_by="policy",
-                          reason="approval came after the deadline")
-                self._event(db, action.id, "expired", EXPIRED, "policy", {})
-                raise InvalidState(f"action {action.id} expired before approval")
-            req = Request(action.agent, action.action, action.args, action.amount, action.currency, action.category)
-            over = self._exceeded(db, req, now)
-            if over and not override_budget:
-                raise BudgetExceeded(
-                    "approving would exceed budget '" + "', '".join(b.label() for b in over)
-                    + "'; approve with override_budget=True to allow it anyway"
-                )
-            self._set(db, action.id, status=APPROVED, decided_at=now, decided_by=by,
-                      reason=note or action.reason, budget_state="reserved", reserved_at=now)
-            self._event(db, action.id, "approved", APPROVED, by,
-                        {"note": note, "override_budget": bool(over and override_budget)})
-            return self._load(db, action.id)
+            overdue = self._overdue(action, now)
+            if overdue:
+                self._expire(db, action.id, now)
+            else:
+                self._approve(db, action, now, by, note, override_budget)
+        if overdue:
+            raise InvalidState(f"action {action.id} expired before approval")
+        return self.get(action.id)
+
+    def _approve(self, db: sqlite3.Connection, action: Action, now: float, by: str, note: str,
+                 override_budget: bool) -> None:
+        if action.status != PENDING:
+            raise InvalidState(f"action {action.id} is {action.status}, not pending")
+        over = self._exceeded(db, _request(action), now)
+        if over and not override_budget:
+            raise BudgetExceeded(
+                "approving would exceed budget '" + "', '".join(b.label() for b in over)
+                + "'; approve with override_budget=True to allow it anyway"
+            )
+        self._set(db, action.id, status=APPROVED, decided_at=now, decided_by=by,
+                  reason=note or action.reason, budget_state="reserved", reserved_at=now)
+        self._event(db, action.id, "approved", APPROVED, by,
+                    {"note": note, "override_budget": bool(over and override_budget)})
 
     def reject(self, action_id: str, by: str, reason: str = "") -> Action:
         with self._tx() as db:
@@ -395,11 +513,7 @@ class Ledger:
             now = self.clock()
             rows = db.execute("SELECT id FROM actions WHERE status = ? AND expires_at IS NOT NULL AND expires_at < ?",
                               (PENDING, now)).fetchall()
-            for row in rows:
-                self._set(db, row["id"], status=EXPIRED, decided_at=now, decided_by="policy",
-                          reason="no decision before the deadline")
-                self._event(db, row["id"], "expired", EXPIRED, "policy", {})
-            return [self._load(db, row["id"]) for row in rows]
+            return [self._expire(db, row["id"], now) for row in rows]
 
     # ------------------------------------------------------------------ executing
 
@@ -414,52 +528,81 @@ class Ledger:
         Raise :class:`OutcomeUnknown` from the executor when it cannot tell
         whether the action took effect.
         """
+        _refuse_async(executor)
         with self._tx() as db:
-            action = self._load(db, action_id)
-            now = self.clock()
-            if action.status == SUCCEEDED:
-                return action.result
-            if action.status == EXECUTING:
-                if action.lease_until is not None and now < action.lease_until:
-                    raise InDoubt(f"action {action.id} is being executed right now")
-                self._set(db, action.id, status=UNKNOWN, error="execution was interrupted")
-                self._event(db, action.id, "interrupted", UNKNOWN, "ledger", {})
-                action = self._load(db, action.id)
-            if action.status == UNKNOWN and not action.idempotent:
-                raise InDoubt(f"action {action.id} may already have taken effect; resolve it first")
-            if action.status == FAILED and not retry_failed:
-                raise InvalidState(f"action {action.id} failed: {action.error}")
-            if action.status == PENDING:
-                raise ApprovalRequired(action)
-            if action.status in (REJECTED, EXPIRED):
-                raise ActionRejected(action)
-            if action.status == FAILED:
-                req = Request(action.agent, action.action, action.args, action.amount, action.currency, action.category)
-                if self._exceeded(db, req, now):
-                    raise BudgetExceeded(f"retrying action {action.id} would exceed a budget")
-                self._set(db, action.id, budget_state="reserved", reserved_at=now)
-            self._set(db, action.id, status=EXECUTING, started_at=now, lease_until=now + self.lease,
-                      attempts=action.attempts + 1, error=None)
-            self._event(db, action.id, "started", EXECUTING, "executor", {"attempt": action.attempts + 1})
-            action = self._load(db, action.id)
+            action, refusal = self._claim(db, self._load(db, action_id), retry_failed)
+        if refusal is not None:
+            raise refusal
+        if action.status == SUCCEEDED:
+            return action.result
         try:
             result = executor(action)
+            if isinstance(result, Awaitable) or inspect.isgenerator(result):
+                raise OutcomeUnknown(f"the executor returned an unfinished {type(result).__name__}")
         except OutcomeUnknown as error:
-            with self._tx() as db:
-                self._set(db, action.id, status=UNKNOWN, error=str(error), finished_at=self.clock())
-                self._event(db, action.id, "outcome_unknown", UNKNOWN, "executor", {"error": str(error)})
-            raise InDoubt(f"action {action.id} may or may not have taken effect: {error}") from error
+            self._finish(action, UNKNOWN, "outcome_unknown", {"error": _message(error)}, error=_message(error))
+            raise InDoubt(f"action {action.id} may or may not have taken effect: {_message(error)}") from error
         except Exception as error:
-            with self._tx() as db:
-                self._set(db, action.id, status=FAILED, error=f"{type(error).__name__}: {error}",
-                          finished_at=self.clock(), budget_state="released")
-                self._event(db, action.id, "failed", FAILED, "executor", {"error": f"{type(error).__name__}: {error}"})
+            text = f"{type(error).__name__}: {_message(error)}"
+            self._finish(action, FAILED, "failed", {"error": text}, error=text, budget_state="released")
             raise
+        stored = _storable(result)
+        self._finish(action, SUCCEEDED, "succeeded", {}, result=stored, error=None, budget_state="spent",
+                     lease_until=None)
+        return json.loads(stored)
+
+    def _claim(self, db: sqlite3.Connection, action: Action, retry_failed: bool) -> tuple[Action, LedgerError | None]:
+        """Move the action to ``executing``, or say why it must not run. State found on the way is kept."""
+        now = self.clock()
+        if action.status == SUCCEEDED:
+            return action, None
+        if self._overdue(action, now):
+            action = self._expire(db, action.id, now)
+        if action.status == EXECUTING:
+            if action.lease_until is not None and now < action.lease_until:
+                return action, InDoubt(f"action {action.id} is being executed right now")
+            action = self._interrupt(db, action.id)
+        if action.status == UNKNOWN and not action.idempotent:
+            return action, InDoubt(f"action {action.id} may already have taken effect; resolve it first")
+        if action.status == FAILED and not retry_failed:
+            return action, InvalidState(f"action {action.id} failed: {action.error}")
+        if action.status == PENDING:
+            return action, ApprovalRequired(action)
+        if action.status in (REJECTED, EXPIRED):
+            return action, ActionRejected(action)
+        if action.status == FAILED:
+            if self._exceeded(db, _request(action), now):
+                return action, BudgetExceeded(f"retrying action {action.id} would exceed a budget")
+            self._set(db, action.id, budget_state="reserved", reserved_at=now)
+        in_doubt = action.status == UNKNOWN
+        self._set(db, action.id, status=EXECUTING, started_at=now, lease_until=now + self.lease,
+                  attempts=action.attempts + 1, in_doubt=int(in_doubt), error=None)
+        self._event(db, action.id, "started", EXECUTING, "executor", {"attempt": action.attempts + 1})
+        return self._load(db, action.id), None
+
+    def _finish(self, run: Action, status: str, event: str, data: Mapping[str, Any], **fields: Any) -> None:
+        """Record how a run ended, unless a later run or a person has settled the action in the meantime.
+
+        A success is a fact and always counts. A failure counts only for the
+        run that is still open, and it does not settle an action whose earlier
+        run may have taken effect.
+        """
         with self._tx() as db:
-            self._set(db, action.id, status=SUCCEEDED, result=_canonical(result), finished_at=self.clock(),
-                      budget_state="spent", lease_until=None)
-            self._event(db, action.id, "succeeded", SUCCEEDED, "executor", {})
-        return json.loads(_canonical(result))
+            current = self._load(db, run.id)
+            is_open = current.status in (EXECUTING, UNKNOWN) and current.attempts == run.attempts
+            if current.status == SUCCEEDED or (status != SUCCEEDED and not is_open):
+                self._event(db, run.id, f"late_{event}", current.status, "executor", data)
+                return
+            if status == FAILED and run.in_doubt:
+                status = UNKNOWN
+                fields.pop("budget_state")
+            self._set(db, run.id, status=status, finished_at=self.clock(), **fields)
+            self._event(db, run.id, event, status, "executor", data)
+
+    def _interrupt(self, db: sqlite3.Connection, action_id: str) -> Action:
+        self._set(db, action_id, status=UNKNOWN, error="execution was interrupted")
+        self._event(db, action_id, "interrupted", UNKNOWN, "ledger")
+        return self._load(db, action_id)
 
     def resolve(self, action_id: str, outcome: str, by: str, *, result: Any = None, note: str = "") -> Action:
         """A person states what really happened to an ``unknown`` or stuck action."""
@@ -471,7 +614,7 @@ class Ledger:
                 raise InvalidState(f"action {action.id} is {action.status}; only unknown actions are resolved")
             budget = "spent" if outcome == SUCCEEDED else "released"
             self._set(db, action.id, status=outcome, finished_at=self.clock(), budget_state=budget,
-                      result=_canonical(result) if result is not None else action.result and _canonical(action.result),
+                      result=_storable(result) if result is not None else action.result and _storable(action.result),
                       lease_until=None)
             self._event(db, action.id, "resolved", outcome, by, {"note": note})
             return self._load(db, action.id)
@@ -481,10 +624,7 @@ class Ledger:
         with self._tx() as db:
             now = self.clock()
             rows = db.execute("SELECT id FROM actions WHERE status = ? AND lease_until < ?", (EXECUTING, now)).fetchall()
-            for row in rows:
-                self._set(db, row["id"], status=UNKNOWN, error="execution was interrupted")
-                self._event(db, row["id"], "interrupted", UNKNOWN, "ledger", {})
-            return [self._load(db, row["id"]) for row in rows]
+            return [self._interrupt(db, row["id"]) for row in rows]
 
     def run(self, action: str, args: Mapping[str, Any] | None, executor: Callable[[Action], Any], **propose: Any) -> Any:
         """Propose and, if allowed, execute in one call. Raises ApprovalRequired or ActionRejected otherwise."""
@@ -498,7 +638,7 @@ class Ledger:
     def drain(self, handlers: Mapping[str, Callable[[Action], Any]]) -> list[tuple[Action, Any]]:
         """Execute every approved action that has a handler, for example after people approved them."""
         with self._lock:
-            rows = self._conn.execute("SELECT id, action FROM actions WHERE status = ? ORDER BY created_at",
+            rows = self._conn.execute("SELECT id, action FROM actions WHERE status = ? ORDER BY created_at, rowid",
                                       (APPROVED,)).fetchall()
         done = []
         for row in rows:
@@ -512,8 +652,8 @@ class Ledger:
             done.append((self.get(row["id"]), result))
         return done
 
-    def guard(self, action: str | None = None, *, agent: str = "agent", amount: str | Callable[[dict], Any] | None = None,
-              currency: str | Callable[[dict], Any] | None = None, category: str | None = None,
+    def guard(self, action: str | None = None, *, agent: str = "agent", amount: str | Callable[[dict[str, Any]], Any] | None = None,
+              currency: str | Callable[[dict[str, Any]], Any] | None = None, category: str | None = None,
               idempotent: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator for a tool function: every call goes through the ledger.
 
@@ -522,27 +662,32 @@ class Ledger:
         raises :class:`ApprovalRequired` with a message for the agent.
         """
 
-        def pick_amount(values: dict) -> Any:
+        def pick_amount(values: dict[str, Any]) -> Any:
             if callable(amount):
                 return amount(values)
             return values.get(amount) if isinstance(amount, str) else None
 
-        def pick_currency(values: dict) -> Any:
+        def pick_currency(values: dict[str, Any]) -> Any:
             if callable(currency):
                 return currency(values)
             return values.get(currency, currency) if isinstance(currency, str) else None
 
         def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
             name = action or fn.__name__
+            _refuse_async(fn)
             signature = inspect.signature(fn)
+            extra = next((p.name for p in signature.parameters.values() if p.kind is p.VAR_KEYWORD), None)
+            if isinstance(amount, str) and amount not in signature.parameters and extra is None:
+                raise ValueError(f"{name} has no argument {amount!r} to take the amount from")
 
             @functools.wraps(fn)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
                 bound = signature.bind(*args, **kwargs)
                 bound.apply_defaults()
-                values = dict(bound.arguments)
+                recorded = dict(bound.arguments)
+                values = {**recorded, **recorded[extra]} if extra is not None else recorded
                 return self.run(
-                    name, values, lambda act: fn(**act.args), agent=agent,
+                    name, recorded, lambda act: fn(*bound.args, **bound.kwargs), agent=agent,
                     amount=pick_amount(values), currency=pick_currency(values),
                     category=category, idempotent=idempotent,
                 )
@@ -558,7 +703,9 @@ class Ledger:
             return self._load(self._conn, action_id)
 
     def pending(self) -> list[Action]:
-        return self.history(status=PENDING, limit=1000, oldest_first=True)
+        """Every action that waits for a person, oldest first. Overdue ones are marked expired."""
+        self.expire()
+        return self.history(status=PENDING, limit=-1, oldest_first=True)
 
     def history(self, *, agent: str | None = None, status: str | None = None, limit: int = 100,
                 oldest_first: bool = False) -> list[Action]:
@@ -570,7 +717,8 @@ class Ledger:
         if status:
             query += " AND status = ?"
             params.append(status)
-        query += f" ORDER BY created_at {'ASC' if oldest_first else 'DESC'} LIMIT ?"
+        order = "ASC" if oldest_first else "DESC"
+        query += f" ORDER BY created_at {order}, rowid {order} LIMIT ?"
         params.append(limit)
         with self._lock:
             return [_row_to_action(row) for row in self._conn.execute(query, params).fetchall()]
@@ -585,28 +733,34 @@ class Ledger:
             return [{**dict(row), "data": json.loads(row["data"])} for row in rows.fetchall()]
 
     def verify(self) -> tuple[bool, str]:
-        """Check the hash chain of the history and that every action matches its last event."""
-        prev = GENESIS
-        expected_seq = 1
-        last_status: dict[str, str] = {}
+        """Check the hash chain of the history and that every action is as its last event left it."""
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
-            actions = {row["id"]: row["status"] for row in self._conn.execute("SELECT id, status FROM actions")}
-        for row in rows:
-            if row["seq"] != expected_seq:
+            self._conn.execute("BEGIN")  # one snapshot, while other processes keep writing
+            try:
+                events = self._conn.execute("SELECT * FROM events ORDER BY seq").fetchall()
+                actions = {row["id"]: row for row in self._conn.execute("SELECT * FROM actions")}
+                used = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+            finally:
+                self._conn.execute("COMMIT")
+        prev = GENESIS
+        last: dict[str, sqlite3.Row] = {}
+        for expected_seq, event in enumerate(events, 1):
+            if event["seq"] != expected_seq:
                 return False, f"event {expected_seq} is missing"
-            if row["prev_hash"] != prev:
-                return False, f"event {row['seq']} does not follow the previous event"
-            payload = _canonical({"seq": row["seq"], "action_id": row["action_id"], "event": row["event"],
-                                  "status": row["status"], "actor": row["actor"], "at": row["at"],
-                                  "data": json.loads(row["data"])})
-            digest = hashlib.sha256((prev + payload).encode("utf-8")).hexdigest()
-            if digest != row["hash"]:
-                return False, f"event {row['seq']} was changed"
-            prev = digest
-            expected_seq += 1
-            last_status[row["action_id"]] = row["status"]
-        for action_id, status in actions.items():
-            if last_status.get(action_id) != status:
-                return False, f"action {action_id} has status {status} without a matching event"
-        return True, f"{len(rows)} events, chain intact, head {prev[:16]}"
+            if event["prev_hash"] != prev:
+                return False, f"event {event['seq']} does not follow the previous event"
+            if _event_hash(prev, dict(event)) != event["hash"]:
+                return False, f"event {event['seq']} was changed"
+            prev = event["hash"]
+            last[event["action_id"]] = event
+        if used is not None and used["seq"] > len(events):
+            return False, f"event {len(events) + 1} is missing"
+        for action_id, row in actions.items():
+            if action_id not in last or last[action_id]["status"] != row["status"]:
+                return False, f"action {action_id} has status {row['status']} without a matching event"
+            if last[action_id]["state_hash"] != _state_hash(row):
+                return False, f"action {action_id} was changed without a matching event"
+        for action_id in last:
+            if action_id not in actions:
+                return False, f"action {action_id} is missing"
+        return True, f"{len(events)} events, chain intact, head {prev[:16]}"
