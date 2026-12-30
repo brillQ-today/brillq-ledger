@@ -350,6 +350,11 @@ class Ledger:
         db.execute(f"INSERT INTO events({', '.join(record)}) VALUES ({', '.join('?' * len(record))})",
                    tuple(record.values()))
 
+    def _by_key(self, key: str) -> Action | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM actions WHERE key = ?", (key,)).fetchone()
+        return None if row is None else _row_to_action(row)
+
     def _load(self, db: sqlite3.Connection, action_id: str) -> Action:
         row = db.execute("SELECT * FROM actions WHERE id = ? OR key = ?", (action_id, action_id)).fetchone()
         if row is None:
@@ -480,6 +485,27 @@ class Ledger:
                          "currency": currency, "category": category, "key": key, "idempotent": idempotent,
                          "decision": decision, "reason": reason})
             return self._load(db, action_id)
+
+    def _propose_once(self, same: Any, action: str, args: Mapping[str, Any], **request: Any) -> Action:
+        """Propose what ``same`` stands for, unless it is already done or on its way.
+
+        A request that came to nothing gives its place to one with other
+        arguments. The key of the next one follows from the key of the last,
+        so processes that ask at the same time still share one record.
+        """
+        if same is None or same == "":
+            return self.propose(action, args, **request)
+        self.expire()
+        stored = json.loads(_canonical(args))
+        key, tried = self.make_key("", action, {"key": same}), ""
+        while (known := self._by_key(key)) is not None:
+            if known.status not in (FAILED, REJECTED, EXPIRED):
+                tried = ""
+                break
+            if known.args == stored:
+                tried = key
+            key = self.make_key("", action, {"key": same, "after": key})
+        return self.propose(action, args, key=tried or key, **request)
 
     def approve(self, action_id: str, by: str, note: str = "", *, override_budget: bool = False) -> Action:
         """A person approves a pending action. Budgets are checked again at this moment."""
@@ -643,8 +669,10 @@ class Ledger:
 
     def run(self, action: str, args: Mapping[str, Any] | None, executor: Callable[[Action], Any], **propose: Any) -> Any:
         """Propose and, if allowed, execute in one call. Raises ApprovalRequired or ActionRejected otherwise."""
-        record = self.propose(action, args, **propose)
-        if record.status in (PENDING,):
+        return self._run(self.propose(action, args, **propose), executor)
+
+    def _run(self, record: Action, executor: Callable[[Action], Any]) -> Any:
+        if record.status == PENDING:
             raise ApprovalRequired(record)
         if record.status in (REJECTED, EXPIRED):
             raise ActionRejected(record)
@@ -669,12 +697,19 @@ class Ledger:
 
     def guard(self, action: str | None = None, *, agent: str = "agent", amount: str | Callable[[dict[str, Any]], Any] | None = None,
               currency: str | Callable[[dict[str, Any]], Any] | None = None, category: str | None = None,
+              key: str | Callable[[dict[str, Any]], Any] | None = None,
               idempotent: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator for a tool function: every call goes through the ledger.
 
-        ``amount`` and ``currency`` name an argument of the tool (or are
-        functions of its arguments). When the policy needs a person, the call
-        raises :class:`ApprovalRequired` with a message for the agent.
+        ``amount``, ``currency`` and ``key`` name an argument of the tool (or
+        are functions of its arguments). ``key`` says which calls are the same
+        request: with ``key="invoice"`` an invoice is paid once, whatever the
+        other arguments say and whichever agent asks. A request that failed or
+        was refused may come again with other arguments and is then decided
+        anew. Without a key, or when it gives nothing, every argument counts.
+
+        When the policy needs a person, the call raises
+        :class:`ApprovalRequired` with a message for the agent.
         """
 
         def pick_amount(values: dict[str, Any]) -> Any:
@@ -687,13 +722,17 @@ class Ledger:
                 return currency(values)
             return values.get(currency, currency) if isinstance(currency, str) else None
 
+        def pick_key(values: dict[str, Any]) -> Any:
+            return key(values) if callable(key) else values.get(key) if key is not None else None
+
         def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
             name = action or fn.__name__
             _refuse_async(fn)
             signature = inspect.signature(fn)
             extra = next((p.name for p in signature.parameters.values() if p.kind is p.VAR_KEYWORD), None)
-            if isinstance(amount, str) and amount not in signature.parameters and extra is None:
-                raise ValueError(f"{name} has no argument {amount!r} to take the amount from")
+            for what, argument in (("amount", amount), ("key", key)):
+                if isinstance(argument, str) and argument not in signature.parameters and extra is None:
+                    raise ValueError(f"{name} has no argument {argument!r} to take the {what} from")
 
             @functools.wraps(fn)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -701,11 +740,11 @@ class Ledger:
                 bound.apply_defaults()
                 recorded = dict(bound.arguments)
                 values = {**recorded, **recorded[extra]} if extra is not None else recorded
-                return self.run(
-                    name, recorded, lambda act: fn(*bound.args, **bound.kwargs), agent=agent,
-                    amount=pick_amount(values), currency=pick_currency(values),
-                    category=category, idempotent=idempotent,
+                record = self._propose_once(
+                    pick_key(values), name, recorded, agent=agent, amount=pick_amount(values),
+                    currency=pick_currency(values), category=category, idempotent=idempotent,
                 )
+                return self._run(record, lambda act: fn(*bound.args, **bound.kwargs))
 
             return wrapper
 

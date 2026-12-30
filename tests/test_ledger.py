@@ -512,6 +512,128 @@ def test_guard_passes_the_arguments_as_they_were_given():
     assert pay_all([1, 2]) == "paid" and ledger.get(ledger.history()[0].id).amount == 3
 
 
+def test_the_key_of_a_guarded_tool_says_which_calls_are_the_same_request():
+    ledger = Ledger(policy=open_policy())
+    paid = []
+
+    @ledger.guard(agent="buyer", amount="amount", currency="EUR", key="invoice")
+    def pay(invoice, amount, date="2026-12-30"):
+        paid.append((invoice, amount, date))
+        return f"paid {amount}"
+
+    assert pay("INV-1", 40) == "paid 40"
+    assert pay("INV-1", 40, date="2026-12-31") == "paid 40"
+    assert pay("INV-1", 45) == "paid 40"  # the recorded result, not a second payment
+    assert pay("INV-2", 40) == "paid 40"
+    assert paid == [("INV-1", 40, "2026-12-30"), ("INV-2", 40, "2026-12-30")]
+
+    # Another agent asks for the same invoice; another tool with the same key is another request.
+    other = ledger.guard("pay", agent="accounts", key="invoice")(pay.__wrapped__)
+    refund = ledger.guard("refund", agent="buyer", key="invoice")(lambda invoice: "refunded")
+    assert other("INV-1", 40) == "paid 40" and len(paid) == 2
+    assert refund("INV-1") == "refunded"
+
+
+def test_a_request_that_came_to_nothing_may_be_made_again_in_other_words():
+    clock = Clock()
+    policy = Policy([Rule("deny", action="pay", min_amount=1000), Rule("allow", action="pay", max_amount=100), Rule("approve")],
+                    approval_ttl=60)
+    ledger = Ledger(policy=policy, clock=clock)
+    tried = []
+
+    @ledger.guard(agent="buyer", amount="amount", currency="EUR", key="invoice")
+    def pay(invoice, account, amount):
+        tried.append(account)
+        if account != "acme":
+            raise ValueError(f"no account {account}")
+        return "paid"
+
+    for account in ("acne", "acmee"):
+        with pytest.raises(ValueError, match=f"no account {account}"):
+            pay("INV-1", account, 40)
+    for account in ("acne", "acmee", "acne"):  # the same call is not tried again
+        with pytest.raises(InvalidState, match=f"no account {account}"):
+            pay("INV-1", account, 40)
+    assert [pay("INV-1", account, 40) for account in ("acme", "globex", "acne")] == ["paid"] * 3
+    assert tried == ["acne", "acmee", "acme"]
+
+    # Refused by the policy, by a person, and by nobody in time: each next request is decided anew.
+    with pytest.raises(ActionRejected):
+        pay("INV-2", "acme", 1500)
+    with pytest.raises(ApprovalRequired) as waiting:
+        pay("INV-2", "acme", 700)
+    with pytest.raises(ApprovalRequired, match="for 700 EUR"):
+        pay("INV-2", "acme", 50)  # a person is still looking at this invoice
+    ledger.reject(waiting.value.action.id, by="anna", reason="too much")
+    with pytest.raises(ApprovalRequired, match="for 600 EUR"):
+        pay("INV-2", "acme", 600)
+    clock.now += 61
+    with pytest.raises(ApprovalRequired, match="for 500 EUR"):
+        pay("INV-2", "acme", 500)
+    with pytest.raises(ApprovalRequired, match="for 500 EUR"):
+        pay("INV-2", "acme", 1500)
+    assert [a.status for a in ledger.history(oldest_first=True)] == [FAILED, FAILED, SUCCEEDED, REJECTED, REJECTED, EXPIRED, PENDING]
+    assert ledger.verify()[0]
+
+
+def test_one_invoice_asked_for_by_many_at_once_is_paid_once(tmp_path):
+    path = tmp_path / "ledger.db"
+    paid, answers = [], []
+
+    def tool(ledger):
+        @ledger.guard(key="invoice")
+        def pay(invoice, account):
+            if account == "wrong":
+                raise ValueError("no such account")
+            paid.append(account)
+            time.sleep(0.05)
+            return account
+        return pay
+
+    with Ledger(path, open_policy()) as first, pytest.raises(ValueError):
+        tool(first)("INV-1", "wrong")
+    barrier = threading.Barrier(4)
+
+    def ask(account):
+        with Ledger(path) as ledger:
+            barrier.wait()
+            try:
+                answers.append(tool(ledger)("INV-1", account))
+            except InDoubt as error:
+                answers.append(str(error))
+
+    threads = [threading.Thread(target=ask, args=(f"account {i}",)) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(paid) == 1 and len(answers) == 4
+    assert all(answer == paid[0] or "is being executed right now" in answer for answer in answers)
+    with Ledger(path) as ledger:
+        assert [a.status for a in ledger.history(oldest_first=True)] == [FAILED, SUCCEEDED] and ledger.verify()[0]
+
+
+def test_a_call_without_a_key_is_told_apart_by_every_argument():
+    ledger = Ledger(policy=open_policy())
+    paid = []
+
+    @ledger.guard(key="invoice")
+    def pay(to, amount, invoice=None):
+        paid.append((to, amount))
+
+    for invoice in (None, ""):
+        pay("acme", 40, invoice)
+        pay("acme", 40, invoice)
+        pay("globex", 40, invoice)
+    assert paid == [("acme", 40), ("globex", 40)] * 2
+
+    sent = []
+    send = ledger.guard("send", key=lambda values: (values["to"], values["amount"]))(lambda **values: sent.append(values["note"]))
+    for to, amount, note in (("acme", 40, "a"), ("acme", 40.0, "b"), ("acme", 41, "c"), ("globex", 40, "d")):
+        send(to=to, amount=amount, note=note)
+    assert sent == ["a", "c", "d"]
+
+
 def test_guard_refuses_what_it_cannot_control():
     ledger = Ledger(policy=open_policy())
 
@@ -523,6 +645,8 @@ def test_guard_refuses_what_it_cannot_control():
 
     with pytest.raises(ValueError, match="no argument 'amuont'"):
         ledger.guard(amount="amuont")(pay)
+    with pytest.raises(ValueError, match="no argument 'invoice' to take the key from"):
+        ledger.guard(key="invoice")(pay)
     with pytest.raises(TypeError, match="plain functions"):
         ledger.guard()(pay_async)
     action = ledger.propose("pay", {"to": "a"})

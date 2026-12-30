@@ -22,6 +22,7 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
    @ledger.guard(agent="support-bot", amount="amount", currency="EUR")
    def refund(order_id: str, amount: float): ...
    ```
+   Every argument counts when the ledger looks for a repeat. If one argument says what the action is about (an invoice, an order), name it: `key="order_id"`. A repeated call with another date or note then does not act twice.
 4. Handle `ApprovalRequired` in the agent loop: show the message to the user and stop that branch. Do not retry; the ledger returns the same pending record anyway.
 5. If the real service accepts an idempotency key, pass `action.key` and propose with `idempotent=True`. If an executor cannot tell whether a call took effect (timeout), raise `OutcomeUnknown`.
 6. Run `ledger.drain(handlers)` in a worker, or let the agent call the tool again after approval.

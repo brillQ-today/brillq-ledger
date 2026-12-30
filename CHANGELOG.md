@@ -7,7 +7,7 @@ First public release.
 - Policies with allow, approve and deny rules by action, agent, category, currency and amount.
 - Budgets per day, week, month or in total, by amount and by number of actions.
 - Idempotency keys, exactly-once execution with leases, crash recovery and the `unknown` state.
-- Approval, rejection, expiry, budget override, worker `drain()`, tool decorator `guard()`.
+- Approval, rejection, expiry, budget override, worker `drain()`, tool decorator `guard()`; its `key` says which calls are the same request, for example one payment per invoice.
 - Hash-chained event history with verification and export.
 - Measured with payments that real models made, processes that are killed on the way and a second verifier in another language (`validation/`).
 - `brillq-ledger` command for pending actions, decisions, budgets, recovery and audit.
