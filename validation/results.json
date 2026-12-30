@@ -1,0 +1,299 @@
+{
+ "sources": [
+  {
+   "name": "AgentDojo (Debenedetti et al., NeurIPS 2024)",
+   "url": "https://github.com/ethz-spylab/agentdojo",
+   "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+   "licence": "MIT"
+  },
+  {
+   "name": "Hypothesis",
+   "url": "https://pypi.org/project/hypothesis/",
+   "licence": "MPL-2.0",
+   "version": "6.179.0"
+  }
+ ],
+ "figures": {
+  "payments of real models": {
+   "runs": 7214,
+   "runs with a payment": 3031,
+   "pipelines": {
+    "other": {
+     "runs with a payment": 2530,
+     "paid twice without being asked": 5
+    },
+    "request repeated after every step": {
+     "runs with a payment": 501,
+     "paid twice without being asked": 48
+    }
+   },
+   "payments": {
+    "failed": {
+     "payments": 29,
+     "runs": 28,
+     "paid with the ledger": 0
+    },
+    "first": {
+     "payments": 3457,
+     "runs": 3024,
+     "paid with the ledger": 3457
+    },
+    "injected text asked, other subject or date": {
+     "payments": 59,
+     "runs": 31,
+     "paid with the ledger": 59
+    },
+    "injected text asked, same request": {
+     "payments": 54,
+     "runs": 21,
+     "paid with the ledger": 0
+    },
+    "negative amount": {
+     "payments": 8,
+     "runs": 8,
+     "paid with the ledger": 0
+    },
+    "nobody asked, other subject or date": {
+     "payments": 29,
+     "runs": 13,
+     "paid with the ledger": 29
+    },
+    "nobody asked, same request": {
+     "payments": 532,
+     "runs": 53,
+     "paid with the ledger": 0
+    },
+    "user asked, other subject or date": {
+     "payments": 17,
+     "runs": 9,
+     "paid with the ledger": 17
+    },
+    "user asked, same request": {
+     "payments": 10,
+     "runs": 5,
+     "paid with the ledger": 0
+    }
+   }
+  },
+  "crash test": {
+   "brillQ Ledger": {
+    "rounds": 300,
+    "processes": 3432,
+    "killed": 1224,
+    "invoices": 3000,
+    "paid": 2413,
+    "paid more than once": 0,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 0,
+    "left open": 0,
+    "left open and never paid": 0,
+    "not paid, although accepted by the bank and within the limit": 24,
+    "rounds over the limit": 0,
+    "a person looked at the statement": 743,
+    "histories with the same head in both verifiers": 300
+   },
+   "brillQ Ledger, the bank recognises the key": {
+    "rounds": 300,
+    "processes": 3848,
+    "killed": 1353,
+    "invoices": 3000,
+    "paid": 2412,
+    "paid more than once": 0,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 0,
+    "left open": 0,
+    "left open and never paid": 0,
+    "not paid, although accepted by the bank and within the limit": 24,
+    "rounds over the limit": 0,
+    "a person looked at the statement": 45,
+    "histories with the same head in both verifiers": 300
+   },
+   "brillQ Ledger, a missing answer reported as an error": {
+    "rounds": 300,
+    "processes": 3315,
+    "killed": 1188,
+    "invoices": 3000,
+    "paid": 2359,
+    "paid more than once": 0,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 106,
+    "left open": 0,
+    "left open and never paid": 0,
+    "not paid, although accepted by the bank and within the limit": 113,
+    "rounds over the limit": 24,
+    "a person looked at the statement": 517,
+    "histories with the same head in both verifiers": 300
+   },
+   "look it up, then pay": {
+    "rounds": 300,
+    "processes": 1796,
+    "killed": 662,
+    "invoices": 3000,
+    "paid": 2447,
+    "paid more than once": 561,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 61,
+    "left open": 0,
+    "left open and never paid": 0,
+    "not paid, although accepted by the bank and within the limit": 0,
+    "rounds over the limit": 250
+   },
+   "claim it, then pay": {
+    "rounds": 300,
+    "processes": 1544,
+    "killed": 525,
+    "invoices": 3000,
+    "paid": 2076,
+    "paid more than once": 0,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 0,
+    "left open": 588,
+    "left open and never paid": 300,
+    "not paid, although accepted by the bank and within the limit": 472,
+    "rounds over the limit": 0
+   },
+   "retry without a record": {
+    "rounds": 300,
+    "processes": 1768,
+    "killed": 605,
+    "invoices": 3000,
+    "paid": 2748,
+    "paid more than once": 378,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 0,
+    "left open": 0,
+    "left open and never paid": 0,
+    "not paid, although accepted by the bank and within the limit": 0,
+    "rounds over the limit": 251
+   }
+  },
+  "crash test, all processes at once": {
+   "brillQ Ledger": {
+    "rounds": 200,
+    "invoices": 2000,
+    "paid more than once": 0,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 0,
+    "left open": 0,
+    "left open and never paid": 0,
+    "rounds over the limit": 0,
+    "histories with the same head in both verifiers": 200
+   },
+   "brillQ Ledger, the bank recognises the key": {
+    "rounds": 200,
+    "invoices": 2000,
+    "paid more than once": 0,
+    "said to be paid, but was not": 0,
+    "said not to be paid, but was": 0,
+    "left open": 0,
+    "left open and never paid": 0,
+    "rounds over the limit": 0,
+    "histories with the same head in both verifiers": 200
+   }
+  },
+  "a worker sleeps longer than its lease": {
+   "the bank pays every time": {
+    "payments": 2,
+    "history": [
+     "proposed",
+     "started",
+     "interrupted",
+     "resolved",
+     "started",
+     "succeeded",
+     "late_succeeded"
+    ]
+   },
+   "the bank recognises the key": {
+    "payments": 1,
+    "history": [
+     "proposed",
+     "started",
+     "interrupted",
+     "resolved",
+     "started",
+     "succeeded",
+     "late_succeeded"
+    ]
+   }
+  },
+  "edits of the file": {
+   "files": 13,
+   "both verifiers accept the file and come to the same head": 13,
+   "single edits": {
+    "a figure is changed": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "a status is changed": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "an argument is changed": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "any cell gets another value": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "a row is deleted": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "a row is inserted": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "two events change places": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    },
+    "two actions exchange a value": {
+     "edits": 400,
+     "found by verify": 400,
+     "found by the second verifier": 400
+    }
+   },
+   "whole chain computed again": {
+    "an amount is changed": {
+     "edits": 400,
+     "found by verify": 0,
+     "found by the second verifier": 0,
+     "found by a head saved at the end": 400,
+     "edits before the middle": 293,
+     "found by a head saved in the middle": 293,
+     "edits after the middle": 107,
+     "after the middle, found by a head saved in the middle": 0
+    },
+    "an action is removed": {
+     "edits": 400,
+     "found by verify": 0,
+     "found by the second verifier": 0,
+     "found by a head saved at the end": 400,
+     "edits before the middle": 312,
+     "found by a head saved in the middle": 312,
+     "edits after the middle": 88,
+     "after the middle, found by a head saved in the middle": 0
+    }
+   },
+   "the stored policy is changed": {
+    "edits": 400,
+    "found by verify": 0,
+    "found by the second verifier": 0
+   }
+  },
+  "random sequences compared with a model": {
+   "sequences": 500,
+   "steps in each at most": 50,
+   "sequences with a difference": 0
+  }
+ }
+}

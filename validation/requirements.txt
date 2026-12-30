@@ -1,0 +1,3 @@
+# Hypothesis invents the sequences for model.py. The rest of this folder needs the standard library, git and Node.js.
+hypothesis==6.179.0
+sortedcontainers==2.4.0
