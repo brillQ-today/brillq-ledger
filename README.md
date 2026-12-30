@@ -1,30 +1,86 @@
 <p align="center">
-  <img src="docs/banner.png" alt="brillQ Ledger" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/result-dark.svg">
+    <img src="docs/result-light.svg" alt="The actions of a paying agent as a chain of cards; the card that somebody changed later is circled in red" width="100%">
+  </picture>
+</p>
+
+<h1 align="center">brillQ Ledger</h1>
+
+<p align="center"><b>Agents that pay, send and delete: approved, exactly once, within budget.</b></p>
+
+<p align="center">
+  <img alt="Python 3.10 or newer" src="https://img.shields.io/badge/python-3.10%2B-C9971C?style=flat-square&labelColor=2A2F35&logo=python&logoColor=white">
+  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-C9971C?style=flat-square&labelColor=2A2F35">
+  <img alt="Tested on Linux, macOS and Windows" src="https://img.shields.io/badge/tested%20on-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-C9971C?style=flat-square&labelColor=2A2F35">
+  <img alt="actions: exactly once" src="https://img.shields.io/badge/actions-exactly%20once-C9971C?style=flat-square&labelColor=2A2F35">
+  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache%202.0-C9971C?style=flat-square&labelColor=2A2F35"></a>
 </p>
 
 <p align="center">
-  <b>Agents that pay, send and delete: approved, exactly once, within budget.</b>
-</p>
-
-<p align="center">
-  <img alt="Python 3.10 or newer" src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white">
-  <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache%202.0-D22128?logo=apache&logoColor=white"></a>
-  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-2EA043">
-  <img alt="Tested on Linux, macOS and Windows" src="https://img.shields.io/badge/tested%20on-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-0969DA?logo=githubactions&logoColor=white">
-  <img alt="actions: exactly once" src="https://img.shields.io/badge/actions-exactly%20once-1B9AAA">
-</p>
-
-<p align="center">
-  <a href="#-what-it-does">What it does</a> ·
   <a href="#-quick-start">Quick start</a> ·
+  <a href="#-every-result-is-a-picture">Pictures and reports</a> ·
+  <a href="#-side-by-side">Side by side</a> ·
   <a href="#-usage">Usage</a> ·
-  <a href="#-how-it-works">How it works</a> ·
-  <a href="#-states">States</a>
+  <a href="#-the-brillq-family">The brillQ family</a>
 </p>
 
+<table>
+  <tr>
+    <td width="50%" valign="top"><b>✋ A person decides what matters</b><br>Small actions run, larger ones wait for approval, some are never allowed.</td>
+    <td width="50%" valign="top"><b>🔂 Exactly once</b><br>Retries, replays and two workers with the same task do not pay twice.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>💶 Limits that hold</b><br>Per day, week, month or in total, by currency, agent, action or category.</td>
+    <td width="50%" valign="top"><b>🔗 A history that shows edits</b><br>Every decision is in a hash chain. Change one figure and the ledger names the event.</td>
+  </tr>
+</table>
+
+## 🚀 Quick start
+
+```bash
+pip install brillq-ledger
+brillq-ledger demo
+```
+
 <p align="center">
-  <sub>Python library and command line tool by <a href="https://brillq.today">brillQ</a></sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/demo-dark.svg">
+    <img src="docs/demo-light.svg" alt="brillq-ledger demo: the command is typed, then its real output appears" width="100%">
+  </picture>
 </p>
+
+The demo runs in about a second on built-in sample data, with no API key, no network and no configuration, and the animation shows its real output. The bank in the demo is a stand-in; the ledger, the approval and the limits are the real code. If the command is not found, `python -m brillq_ledger demo` does the same.
+
+## 🎨 Every result is a picture
+
+The `report` command saves the whole ledger as a page you can send to anyone: the animated picture first, then the details in tables. It is one file that works offline, runs no scripts, loads nothing and follows the light or dark setting of the reader. A name ending in `.svg` saves the picture alone, ready for a README or a pull request.
+
+```bash
+brillq-ledger --db ledger.db report ledger.html
+brillq-ledger demo --report demo.html
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/more-dark.svg">
+    <img src="docs/more-light.svg" alt="A support agent: refunds, an e-mail, one approval, one action waiting, one refused." width="100%">
+  </picture>
+</p>
+
+<p align="center"><sub>A support agent: refunds, an e-mail, one approval, one action waiting, one refused. Both pictures on this page are drawn by the tool from a real result.</sub></p>
+
+## 🆚 Side by side
+
+| | Rules in the prompt | A confirmation dialog | brillQ Ledger |
+|---|:---:|:---:|:---:|
+| Holds when the model ignores it | — | ✅ | ✅ |
+| Small actions run without a question | ✅ | — | ✅ |
+| A retry does not run the action twice | — | — | ✅ |
+| Spending limits over days and months | — | — | ✅ |
+| Knows when an outcome is unknown | — | — | ✅ |
+| Shared by several processes | — | — | ✅ |
+| A record that shows later changes | — | — | ✅ |
 
 ## 💡 In plain words
 
@@ -45,19 +101,6 @@ Five guarantees, enforced in code and not in the prompt:
 - 🔗 **Audit.** Every decision and outcome is in a hash-chained history; any edit, deletion or reordering is detected.
 
 All of it lives in one SQLite file that several processes can share. No server, no dependencies.
-
-## 🚀 Quick start
-
-<p align="center">
-  <img src="docs/demo.gif" alt="brillq-ledger demo: the command is typed, then its real output appears" width="100%">
-</p>
-
-```bash
-pip install brillq-ledger
-brillq-ledger demo
-```
-
-That is all it takes to see it work. The demo runs in about a second on built-in sample data, with no API key, no network and no configuration, and the animation above shows its real output. The bank in the demo is a stand-in; the ledger, the approval and the limits are the real code. If the command is not found, `python -m brillq_ledger demo` does the same.
 
 ## 📦 Install
 
@@ -165,9 +208,26 @@ brillq-ledger --db ledger.db export > history.jsonl
 - Amounts in different currencies are counted separately; there is no conversion.
 - The hash chain shows changes made to the file; it does not prevent someone with write access from replacing the whole file or recomputing the chain. Export the head hash (`verify`) to a separate place to detect that.
 
+## 🧰 The brillQ family
+
+Ten small tools for people who build with AI agents. Each works on its own, has no dependencies and shows its result as a picture.
+
+| | |
+|---|---|
+| [brillQ Playbook](https://github.com/brillQ824/brillq-playbook) | ten skills that teach coding agents to build agent systems |
+| [brillQ Probe](https://github.com/brillQ824/brillq-probe) | an MCP server seen the way an agent sees it |
+| [brillQ Schema](https://github.com/brillQ824/brillq-schema) | one JSON Schema for every model provider |
+| [brillQ Digest](https://github.com/brillQ824/brillq-digest) | tables and time series in a few hundred tokens |
+| [brillQ Patch](https://github.com/brillQ824/brillq-patch) | applies the patches models actually write |
+| [brillQ Flow](https://github.com/brillQ824/brillq-flow) | stops prompt injection at the tool call |
+| **brillQ Ledger** | approvals, exactly-once actions and budgets |
+| [brillQ Fuse](https://github.com/brillQ824/brillq-fuse) | a circuit breaker for runs that loop or overspend |
+| [brillQ Signal](https://github.com/brillQ824/brillq-signal) | checks agent traces against the OpenTelemetry conventions |
+| [brillQ Culprit](https://github.com/brillQ824/brillq-culprit) | finds the step that broke a failed run |
+
 ## 📄 Licence
 
-Apache License 2.0. Copyright 2026 brillQ sp. z o.o.
+Apache License 2.0. Copyright 2026 brillQ sp. z o.o. The fonts in the reports (Poppins, Caveat, JetBrains Mono) are under the SIL Open Font License 1.1.
 
 Contact: hello@brillq.today
 

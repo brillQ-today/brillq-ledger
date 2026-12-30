@@ -31,3 +31,13 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
 - A test where the same tool call is made twice must show one execution.
 - A test above the budget must show `rejected` or `pending`, never `succeeded`.
 - `brillq-ledger --db ledger.db verify` must report an intact chain.
+
+## Show the result to a person
+
+Save it as a page with a picture on top, one file that works offline, and give the person its path:
+
+```bash
+brillq-ledger --db ledger.db report ledger.html
+```
+
+A name ending in `.svg` saves the picture alone.
