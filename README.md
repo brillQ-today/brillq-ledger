@@ -90,6 +90,8 @@ brillq-ledger demo --report demo.html
 
 <p align="center">
   <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/measured-phone-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/measured-phone-light.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/measured-dark.svg">
     <img src="docs/measured-light.svg" alt="No invoice of 3,000 is paid twice, however the workers die. Repeated payments held back (561 that nobody had asked for, sent by real models): brillQ Ledger 94.8%, … one per recipient and amount 100.0%. Wanted instalments held back by mistake (27 that the user had asked for): brillQ Ledger 37.0%, … one per recipient and amount 100.0%. Invoices paid twice (3,000 invoices, paid by workers that are killed on the way): brillQ Ledger 0.0%, look it up in a table, then pay 18.7%, try again until it works 12.6%. Paid again: 29 repeats in other words, such as the same sum with the date of the next day." width="100%">
   </picture>
@@ -219,7 +221,7 @@ brillq-ledger --db ledger.db verify     # 42 events, chain intact, head 9c1e...
 brillq-ledger --db ledger.db export > history.jsonl
 ```
 
-`verify` recomputes the hash chain and checks that every action is exactly as its last event left it.
+`verify` recomputes the hash chain and checks that every action is exactly as its last event left it. The [format of the history](validation/README.md#the-format-of-the-history) is written down, with a second verifier for Node.js, so nobody has to take our word for it.
 
 ## 🔧 How it works
 
@@ -240,6 +242,8 @@ brillq-ledger --db ledger.db export > history.jsonl
 
 - One SQLite file on a local disk is the source of truth for all processes of one machine. Do not put it on a network drive; for writers on several machines run one ledger service.
 - Two equal requests are one action, also when both are wanted. Equal instalments need an argument that tells them apart, such as a date or a number.
+- A request that a limit refused stays refused, also when the budget has room again. Propose it once more under a key of its own.
+- The lease (300 seconds unless you set another) must be longer than the tool can take. A worker that wakes up after it may still pay, although a person has settled the action in the meantime. A service that recognises the key prevents that.
 - Tools are plain functions; wrap an async tool in a function that runs it to the end.
 - Amounts in different currencies are counted separately; there is no conversion.
 - The hash chain shows changes made to the file; it does not prevent someone with write access from replacing the whole file or recomputing the chain. Export the head hash (`verify`) to a separate place to detect that.
