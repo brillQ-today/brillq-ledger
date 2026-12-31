@@ -4,11 +4,14 @@ type: software
 title: "brillQ Ledger: approval, exactly-once execution and spending limits for actions of AI agents"
 abstract: "Approval, exactly-once execution and spending limits for actions of AI agents, in one SQLite ledger with a tamper-evident history."
 authors:
+  - family-names: Brill
+    given-names: Ava Bernadeta
+    orcid: https://orcid.org/0009-0006-8869-0967
   - name: brillQ sp. z o.o.
     website: https://brillq.today
 version: 0.1.0
 license: Apache-2.0
-url: https://brillq.today
+url: https://github.com/brillQ-today/brillq-ledger
 repository-code: https://github.com/brillQ-today/brillq-ledger
 keywords:
   - agents
