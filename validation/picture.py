@@ -45,6 +45,7 @@ def share(hits: int, cases: int) -> tuple[float, float, float]:
 NAME = "Ledger"
 FIGURES = RESULTS["figures"]
 PAYMENTS = FIGURES["payments of real models"]["payments"]
+LOANS = FIGURES["instalments and partial payments"]["instalments of loans"]
 CRASHES = FIGURES["crash test"]
 
 
@@ -59,19 +60,31 @@ def twice(system: str) -> tuple[float, float, float]:
     return share(CRASHES[system]["paid more than once"], CRASHES[system]["invoices"])
 
 
+def of_loans(key: str, asked: str, answer: str) -> tuple[float, float, float]:
+    """The share of the requests for instalments that got this answer."""
+    answers = LOANS["keys"][key][asked]
+    return share(sum(count for name, count in answers.items() if name == answer), sum(answers.values()))
+
+
 KEY = "recipient and amount as the key"
 STOPPED, REPEATED = held_back("nobody asked")
-WANTED_STOPPED, WANTED = held_back("user asked")
 INVOICES = CRASHES["brillQ Ledger"]["invoices"]
+NUMBERED, OTHER = "the contract and the number", "again with another amount, currency or recipient"
+REASON, RESULT = "refused with the reason", "answered with the recorded result"
+WRONG = sum(LOANS["keys"][NUMBERED][OTHER].values())
 KEYED = "… one per recipient and amount"
 GROUPS = [
     Group("Repeated payments held back", f"{REPEATED} that nobody had asked for, sent by real models", [
         Bar("brillQ Ledger", *share(STOPPED, REPEATED)),
         Bar(KEYED, *share(*held_back("nobody asked", KEY))),
     ]),
-    Group("Wanted instalments held back by mistake", f"{WANTED} that the user had asked for", [
-        Bar("brillQ Ledger", *share(WANTED_STOPPED, WANTED)),
-        Bar(KEYED, *share(*held_back("user asked", KEY))),
+    Group("Wanted instalments held back by mistake", f"{LOANS['payments']:,} of {LOANS['contracts']} real loans", [
+        Bar("key: the loan and the number", *of_loans(NUMBERED, "wanted", RESULT)),
+        Bar("key: only the loan", *of_loans("the contract", "wanted", RESULT)),
+    ]),
+    Group("Changed payment data noticed", f"{WRONG:,} requests with another amount, currency or recipient", [
+        Bar("key and must_match", *of_loans(f"{NUMBERED}, with must_match for the money", OTHER, REASON)),
+        Bar("only the key", *of_loans(NUMBERED, OTHER, REASON)),
     ]),
     Group("Invoices paid twice", f"{INVOICES:,} invoices, paid by workers that are killed on the way", [
         Bar("brillQ Ledger", *twice("brillQ Ledger")),
@@ -82,10 +95,11 @@ GROUPS = [
 MARKED = f"No invoice of {INVOICES:,}"
 VERDICT = f"{MARKED} is paid twice, however the workers die."
 RUNS = FIGURES["payments of real models"]["runs"]
-WHOSE = f"The repeated payments come from {RUNS:,} runs of real models, recorded by the authors of AgentDojo."
+WHOSE = f"The repeated payments come from {RUNS:,} recorded runs of real models, the loans from a Czech bank."
 WEAK = "Paid again:"
 MISSED = f"{REPEATED - STOPPED} repeats in other words, such as the same sum with the date of the next day."
-SOURCE = "Payments: AgentDojo (Debenedetti et al., 2024). Crash test and measurement by brillQ."
+SOURCE = ("Payments: AgentDojo (Debenedetti et al., 2024). Loans: PKDD'99 Discovery Challenge (Berka). Crash test, changed requests "
+          "and measurement by brillQ.")
 
 
 def _bar(stage: Stage, bar: Bar, left: float, full: float, y: float, at: float) -> None:

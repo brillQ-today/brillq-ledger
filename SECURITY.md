@@ -17,7 +17,8 @@ The `main` branch and the latest release.
 ## What counts as a vulnerability
 
 - an action that runs twice for the same key, also after a crash or from several processes on one computer;
-- an action that runs without the approval that the policy asks for, after a rejection or an expiry, or with other arguments than the approved ones;
+- an action that runs without the approval that the policy asks for, after a rejection or an expiry, or with another tool, amount, currency or other arguments than the approved ones;
+- a request with other data than the recorded ones that is not refused although `must_match` names these data;
 - spending that goes past a budget;
 - a recorded event that is edited, removed or put in another order while `verify` still reports an intact history (other than by the rewriting of the whole chain described below);
 - text of an agent that changes the database in any other way than as recorded data.
@@ -42,6 +43,8 @@ These follow from how the library works. They are not vulnerabilities, and the [
 - **Arguments, results and errors are stored as plain text.** Protect the file like the data in it, and keep passwords and keys out of the arguments.
 - **Someone who may write to the file can replace it** or compute the whole chain again. Keep the head hash that `verify` prints in another place to notice that.
 - **It guards the actions that go through it.** A tool that the agent can also reach directly is not protected.
+- **Exactly once needs the service behind the tool.** The ledger starts an action once; whether a lost answer means "done" only the service knows. The README lists [the conditions](README.md#exactly-once-and-the-service-behind-the-tool).
+- **Without `must_match` a used key answers with the recorded result**, also when the request says another amount. Nothing runs twice, but nobody is told. Name the recipient, the amount and the currency for payments.
 
 ## Where the code comes from
 

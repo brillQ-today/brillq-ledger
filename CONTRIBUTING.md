@@ -13,7 +13,7 @@ Problems, ideas, measurements and pull requests are welcome, in English or Polis
 
 - **Examples for agent frameworks**: how the ledger wraps the tools of the framework you use.
 - **Policies for common cases**: refunds, orders, messages to customers, changes to records.
-- **A crash at an awkward moment** that the tests in `test_ledger.py` do not cover.
+- **A crash at an awkward moment** that the tests in `test_ledger.py` and `test_key_conflicts.py` do not cover.
 
 ## Set up
 

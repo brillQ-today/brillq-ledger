@@ -7,8 +7,8 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from ._stage import Stage, cell, grid, page, section
-from .ledger import Action, Ledger
+from ._stage import Stage, cell, grid, page, section, text_width
+from .ledger import Action, Ledger, asked_in, more_about
 
 _STAMP = {"succeeded": ("done once", "green"), "pending": ("waits for you", "goldtext"), "approved": ("approved", "goldtext"),
           "rejected": ("refused", "red"), "denied": ("refused", "red"), "failed": ("failed", "red"), "unknown": ("outcome unknown", "red"),
@@ -24,6 +24,19 @@ def _sum(action: Action) -> str:
 def _about(action: Action) -> str:
     values = [str(v) for k, v in action.args.items() if isinstance(v, str)]
     return ", ".join(values) or json.dumps(action.args, ensure_ascii=False)
+
+
+def _refused(events: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+    """For every action that was asked for again with other data: what the last such request said, long and short."""
+    out = {}
+    for event in events:
+        asked = asked_in(event)
+        if asked:
+            name = "amount" if "amount" in asked else next(iter(asked))
+            new = asked[name][1]
+            figure = isinstance(new, str) and re.fullmatch(r"\d+(\.\d+)?", new)
+            out[event["action_id"]] = (f"not {Decimal(new):,}" if figure else f"not {new}", f"other {name}")
+    return out
 
 
 def _broken_event(message: str) -> int | None:
@@ -56,6 +69,7 @@ def draw(ledger: Ledger) -> Stage:
     top = stage.heading("Ledger", verdict, marked, message, "good" if intact else "bad") + 34
     wide, tall, step = 184.0, 118.0, 224.0
     places = {a.id: (60 + step * (n % 5), top + 172 * (n // 5)) for n, a in enumerate(shown)}
+    refused = _refused(events)
     for number, action in enumerate(shown):
         x, y = places[action.id]
         at = 0.4 + number * 0.16
@@ -71,6 +85,11 @@ def draw(ledger: Ledger) -> Stage:
         stage.text(x + 14, y + 49, _about(action), 13, "mono", "soft", at=at + 0.2, limit=wide - 26)
         if action.amount is not None:
             stage.text(x + 14, y + 74, _sum(action), 18, at=at + 0.2, limit=wide - 28)
+        if action.id in refused:  # beside the amount, or beside the name when there is more room
+            beside = [(wide - 38 - text_width(_sum(action), 18), y + 76), (wide - 38 - text_width(action.action, 17), y + 27)]
+            words, (room, line) = next(((words, place) for words in refused[action.id] for place in beside
+                                        if text_width(words, 22, "hand") <= place[0]), (refused[action.id][1], max(beside)))
+            stage.text(x + wide - 12, line, words, 22, "hand", "red", "end", at + 0.8, -4, max(40, room))
         word, colour = _STAMP.get(action.status, (action.status, "ink"))
         if action.status == "succeeded" and action.decided_by not in (None, "policy", action.agent):
             word = f"yes, {action.decided_by}"
@@ -120,7 +139,8 @@ def report(ledger: Ledger) -> str:
     rows = [[cell(a.id, "code"), cell(a.agent), cell(a.action, "code"), cell(json.dumps(a.args, ensure_ascii=False)[:200], "code"), cell(_sum(a)),
              cell(a.status, "good" if a.status == "succeeded" else "warn" if a.status in _CALM else "bad"), cell(a.decided_by or ""), cell(a.reason or "")]
             for a in actions]
-    history = [[cell(e["seq"], "bad" if e["seq"] == broken else ""), cell(e["event"]), cell(e["action_id"], "code"), cell(e["actor"]),
+    history = [[cell(e["seq"], "bad" if e["seq"] == broken else ""), cell(": ".join(filter(None, [e["event"], more_about(e)]))),
+                cell(e["action_id"], "code"), cell(e["actor"]),
                 cell(str(e.get("hash", ""))[:16], "code"), cell("altered", "bad") if e["seq"] == broken else ""] for e in events]
     spending: list[dict[str, Any]] = ledger.budgets()
     sections = [section("Actions, latest first", grid(["Id", "Agent", "Action", "Arguments", "Amount", "Status", "Decided by", "Reason"], rows))]

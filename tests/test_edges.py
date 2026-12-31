@@ -2,6 +2,7 @@
 and pictures of long or bare histories."""
 
 import sqlite3
+import threading
 
 import pytest
 from test_report import check
@@ -39,6 +40,23 @@ def test_opening_waits_while_another_process_holds_the_database(monkeypatch):
     monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
     with pytest.raises(sqlite3.OperationalError, match="locked"):  # after half a minute it gives up
         opening(Busy(10**6))
+
+
+def test_a_file_that_another_program_holds_is_not_called_damaged(tmp_path):
+    path = tmp_path / "ledger.db"
+    with Ledger(path) as ledger:
+        ledger.propose("note", {})
+    other = sqlite3.connect(path)
+    other.execute("PRAGMA journal_mode=DELETE")  # as a copying program or a repair tool would leave it
+    ledger = Ledger.__new__(Ledger)
+    ledger._lock, ledger._conn = threading.RLock(), sqlite3.connect(path, timeout=0, isolation_level=None)
+    ledger._conn.row_factory = sqlite3.Row
+    assert ledger.verify()[0]
+    other.execute("BEGIN EXCLUSIVE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):  # busy, not damaged
+        ledger.verify()
+    other.close()
+    ledger.close()
 
 
 def test_an_error_keeps_its_name_when_the_transaction_is_already_over(tmp_path):

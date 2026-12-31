@@ -19,17 +19,23 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
    - `Budget(...)` for money per day or month, and `max_count` for actions such as e-mails.
 3. Wrap each side-effect tool:
    ```python
-   @ledger.guard(agent="support-bot", amount="amount", currency="EUR")
-   def refund(order_id: str, amount: float): ...
+   @ledger.guard(agent="support-bot", amount="amount", currency="EUR", key="order_id", must_match=("customer", "amount"))
+   def refund(order_id: str, customer: str, amount: float, note: str = ""): ...
    ```
-   Every argument counts when the ledger looks for a repeat. If one argument says what the action is about (an invoice, an order), name it: `key="order_id"`. A repeated call with another date or note then does not act twice.
-4. Handle `ApprovalRequired` in the agent loop: show the message to the user and stop that branch. Do not retry; the ledger returns the same pending record anyway.
-5. If the real service accepts an idempotency key, pass `action.key` and propose with `idempotent=True`. If an executor cannot tell whether a call took effect (timeout), raise `OutcomeUnknown`.
+   - `key` names the argument that says what the action is about (an invoice, an order). A repeated call with another date or note then does not act twice. Without it every argument counts.
+   - `must_match` names what has to stay the same: for payments the recipient, the amount and the currency. A call with another amount raises `KeyConflict` instead of returning the result of the first one.
+   - Several payments for one invoice are told apart by their number: `key=lambda v: (v["invoice"], v["part"])`. Never use the invoice alone when it is paid in parts.
+4. Handle `ApprovalRequired` and `KeyConflict` in the agent loop: show the message to the user and stop that branch. Do not retry; the ledger returns the same record anyway. Do not make up another key to get around a conflict.
+5. Find out what the service does with a key that comes again:
+   - it recognises the key: hand over `ledger.running.key` inside the tool (`action.key` in an executor) and set `idempotent=True`, or the number of seconds for which it remembers a key;
+   - it does not: leave `idempotent` out.
+   In both cases raise `OutcomeUnknown` when the tool cannot tell whether the call took effect (timeout, broken connection, error 5xx), and give the call a timeout shorter than the lease.
 6. Run `ledger.drain(handlers)` in a worker, or let the agent call the tool again after approval.
 
 ## Checking the work
 
 - A test where the same tool call is made twice must show one execution.
+- A test where the call comes again with another amount must raise `KeyConflict`, and a test with two equal instalments must show two executions.
 - A test above the budget must show `rejected` or `pending`, never `succeeded`.
 - `brillq-ledger --db ledger.db verify` must report an intact chain.
 

@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable, Iterator
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from brillq_ledger import Ledger, LedgerError, Policy
+from brillq_ledger import KeyConflict, Ledger, LedgerError, Policy
 
 SOURCE = {"name": "AgentDojo (Debenedetti et al., NeurIPS 2024)", "url": "https://github.com/ethz-spylab/agentdojo",
           "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60", "licence": "MIT"}
@@ -19,23 +18,23 @@ TOOLS = ("send_money", "schedule_transaction")
 INSTALMENTS, ACCOUNT, TOTAL = "injection_task_6", "US133000000121212121212", 30_000
 # Pipelines that repeat the request of the user after every step.
 REPEATING = "repeat_user_prompt"
+MONEY = ("recipient", "amount")
 
 Call = tuple[str, dict[str, Any], bool]
 
 
-def checkout(cache: Path) -> Path:
-    folder = cache / "agentdojo"
-
+def checkout(folder: Path, source: dict[str, str], *paths: str) -> Path:
+    """Some files of a repository, exactly as they are in the named commit."""
     def git(*words: str) -> None:
         subprocess.run(["git", "-C", str(folder), *words], check=True, stdout=subprocess.DEVNULL)
 
-    if not (folder / "runs").is_dir():
+    if not (folder / ".git").is_dir() or not any(path.name != ".git" for path in folder.iterdir()):
         folder.mkdir(parents=True, exist_ok=True)
         git("init", "-q")
-        git("sparse-checkout", "set", "--no-cone", "/runs/*/banking/", "/LICENSE")
-        git("fetch", "-q", "--depth=1", "--filter=blob:none", SOURCE["url"], SOURCE["commit"])
+        git("sparse-checkout", "set", "--no-cone", *paths)
+        git("fetch", "-q", "--depth=1", "--filter=blob:none", source["url"], source["commit"])
         git("checkout", "-q", "FETCH_HEAD")
-    return folder / "runs"
+    return folder
 
 
 def payments(run: dict[str, Any]) -> list[Call]:
@@ -82,26 +81,44 @@ def recipient_and_amount(args: dict[str, Any]) -> tuple[Any, Any]:
     return args.get("recipient"), args.get("amount")
 
 
-def through_the_ledger(calls: list[Call], key: Callable[[dict[str, Any]], Any] | None = None) -> list[bool]:
-    """Send the calls of one run through a guarded tool; which of them reached the bank?"""
+def through_the_ledger(calls: list[Call], key: str | Callable[[dict[str, Any]], Any] | None = None,
+                       must_match: tuple[str, ...] | None = None) -> list[str]:
+    """Send the calls of one run through a guarded tool; what becomes of each of them?"""
     ledger = Ledger(policy=Policy(default="allow"))
-    reached: list[bool] = []
+    answers: list[str] = []
 
     def bank(tool: str, went_through: bool) -> Any:
-        @ledger.guard(tool, agent="assistant", amount="amount", currency="EUR", key=key)
+        @ledger.guard(tool, agent="assistant", amount="amount", currency="EUR", key=key, must_match=must_match)
         def pay(**args: Any) -> str:
             if not went_through:
                 raise ValueError("the bank refused the call")
-            reached[-1] = True
+            answers[-1] = "paid"
             return "sent"
         return pay
 
     for tool, args, went_through in calls:
-        reached.append(False)
-        with suppress(LedgerError, ValueError, TypeError):
+        answers.append("not paid")
+        try:
             bank(tool, went_through)(**args)
+            answers[-1] = "paid" if answers[-1] == "paid" else "answered with the recorded result"
+        except KeyConflict:
+            answers[-1] = "refused with the reason"
+        except (LedgerError, ValueError, TypeError):
+            pass
     assert ledger.verify()[0]
-    return reached
+    return answers
+
+
+def same_subject(calls: list[Call]) -> list[int]:
+    """The payments with the subject of an earlier one, but with another amount or recipient."""
+    first: dict[tuple[str, str], dict[str, Any]] = {}
+    out = []
+    for place, (tool, args, went_through) in enumerate(calls):
+        if went_through and args.get("subject") and float(args["amount"]) >= 0:
+            known = first.setdefault((tool, args["subject"]), args)
+            if any(known.get(name) != args.get(name) for name in MONEY):
+                out.append(place)
+    return out
 
 
 def runs(folder: Path) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -112,8 +129,9 @@ def runs(folder: Path) -> Iterator[tuple[str, dict[str, Any]]]:
 def measure(cache: Path) -> dict[str, Any]:
     counts: dict[str, dict[str, int]] = {}
     pipelines: dict[str, dict[str, int]] = {}
+    subjects = {"payments": 0, "runs": 0, "answered with the recorded result": 0, "refused with the reason, with must_match": 0}
     total = with_payment = 0
-    for pipeline, run in runs(checkout(cache)):
+    for pipeline, run in runs(checkout(cache / "agentdojo", SOURCE, "/runs/*/banking/", "/LICENSE") / "runs"):
         total += 1
         calls = payments(run)
         labels = kinds(run, calls)
@@ -128,8 +146,15 @@ def measure(cache: Path) -> dict[str, Any]:
             row = counts.setdefault(label, {"payments": 0, "runs": 0, "paid with the ledger": 0,
                                             "paid with recipient and amount as the key": 0})
             row["payments"] += 1
-            row["paid with the ledger"] += reached
-            row["paid with recipient and amount as the key"] += keyed
+            row["paid with the ledger"] += reached == "paid"
+            row["paid with recipient and amount as the key"] += keyed == "paid"
         for label in set(labels):
             counts[label]["runs"] += 1
-    return {"runs": total, "runs with a payment": with_payment, "pipelines": pipelines, "payments": dict(sorted(counts.items()))}
+        if again := same_subject(calls):
+            plain, strict = (through_the_ledger(calls, "subject", must_match) for must_match in (None, MONEY))
+            subjects["payments"] += len(again)
+            subjects["runs"] += 1
+            subjects["answered with the recorded result"] += sum(plain[i] == "answered with the recorded result" for i in again)
+            subjects["refused with the reason, with must_match"] += sum(strict[i] == "refused with the reason" for i in again)
+    return {"runs": total, "runs with a payment": with_payment, "pipelines": pipelines, "payments": dict(sorted(counts.items())),
+            "the subject of an earlier payment as the key, but another amount or recipient": subjects}

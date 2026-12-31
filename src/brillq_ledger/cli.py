@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from ._console import echo, report_option, run_cli, save_report
-from .ledger import Action, Ledger, LedgerError
+from .ledger import Action, Ledger, LedgerError, more_about
 from .policy import Policy
 
 
@@ -131,7 +131,8 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
         else:
             echo(_show(action))
             for event in ledger.events(action.id):
-                echo(_visible(f"  {_time(event['at'])}  {event['event']:<16} {event['actor']}"))
+                more = more_about(event)
+                echo(_visible(f"  {_time(event['at'])}  {event['event']:<16} {event['actor']}" + (f": {more}" if more else "")))
     elif command == "approve":
         emit([ledger.approve(args.id, args.by, args.note, override_budget=args.override_budget)])
     elif command == "reject":

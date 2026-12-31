@@ -1,4 +1,5 @@
-"""Measure what brillQ Ledger promises, with payments of real models, a bank as judge and a second verifier.
+"""Measure what brillQ Ledger promises, with payments of real models, instalments of real contracts, a bank as judge and a
+second verifier.
 
     pip install -e . -r validation/requirements.txt
     python validation/run.py            measure, print the tables and write results.json
@@ -28,12 +29,13 @@ if "TMPDIR" not in os.environ and os.access("/dev/shm", os.W_OK):
     tempfile.tempdir = "/dev/shm"
 
 import crash  # noqa: E402
+import parts  # noqa: E402
 import tamper  # noqa: E402
 import workload  # noqa: E402
 
 ROUNDS, FREE_ROUNDS, CHUNK = 300, 200, 50
 SEQUENCES, STEPS = 500, 50
-FREELY = ("brillQ Ledger", "brillQ Ledger, the bank recognises the key")
+FREELY = ("brillQ Ledger", "brillQ Ledger, the bank recognises the key", "brillQ Ledger, equal instalments")
 ERRORS = ("paid more than once", "said to be paid, but was not", "said not to be paid, but was", "left open",
           "left open and never paid", "rounds over the limit")
 
@@ -73,12 +75,27 @@ def sequences(cache: Path) -> dict[str, int]:
     return {"sequences": SEQUENCES, "steps in each at most": STEPS, "sequences with a difference": 0}
 
 
+def in_parts(pool: ProcessPoolExecutor, cache: Path) -> dict[str, Any]:
+    """Instalments of loans and payments of fines, with every key."""
+    about = {name: parts.about(cache, name) for name in parts.SETS}  # downloads the data before the processes ask for them
+    jobs = {(name, key): [pool.submit(parts.measure, cache, name, key, piece) for piece in range(parts.PIECES)]
+            for name in parts.SETS for key in (*parts.KEYS, parts.APPROVAL)}
+    figures: dict[str, Any] = {name: {**counts, "keys": {}} for name, counts in about.items()}
+    for (name, key), pieces in jobs.items():
+        table: dict[str, dict[str, int]] = {}
+        for (asked, answer), count in sorted(sum((piece.result() for piece in pieces), Counter()).items()):
+            table.setdefault(asked, {})[answer] = count
+        figures[name]["keys"][key] = table
+    return figures
+
+
 def measure(cache: Path, processes: int) -> dict[str, Any]:
-    parts = [(name, first, freely) for freely, names, last in ((False, tuple(crash.SYSTEMS), ROUNDS), (True, FREELY, FREE_ROUNDS))
-             for name in names for first in range(1, last, CHUNK)]
+    pieces = [(name, first, freely) for freely, names, last in ((False, tuple(crash.SYSTEMS), ROUNDS), (True, FREELY, FREE_ROUNDS))
+              for name in names for first in range(1, last, CHUNK)]
     with ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as pool:
         random_sequences, history, payments = pool.submit(sequences, cache), pool.submit(edits), pool.submit(workload.measure, cache)
-        jobs = [(name, freely, pool.submit(rounds, name, first, first + CHUNK - 1, freely)) for name, first, freely in parts]
+        jobs = [(name, freely, pool.submit(rounds, name, first, first + CHUNK - 1, freely)) for name, first, freely in pieces]
+        instalments = in_parts(pool, cache)
         totals: dict[tuple[str, bool], Counter[str]] = {}
         for name, freely, job in jobs:
             totals.setdefault((name, freely), Counter()).update(job.result())
@@ -86,13 +103,15 @@ def measure(cache: Path, processes: int) -> dict[str, Any]:
         for name, counts in free.items():
             print(f"{name}: {counts['killed']} processes killed at any moment in {counts['rounds']} rounds")
         return {
-            "sources": [workload.SOURCE, {"name": "Hypothesis", "url": "https://pypi.org/project/hypothesis/", "licence": "MPL-2.0",
+            "sources": [workload.SOURCE, parts.LOANS, parts.FINES, {"name": "Hypothesis", "url": "https://pypi.org/project/hypothesis/", "licence": "MPL-2.0",
                                           "version": (HERE / "requirements.txt").read_text().split("hypothesis==")[1].split()[0]}],
             "figures": {
                 "payments of real models": payments.result(),
+                "instalments and partial payments": instalments,
                 "crash test": {name: dict(totals[name, False]) for name in crash.SYSTEMS},
                 "crash test, all processes at once": {
-                    name: {k: counts[k] for k in ("rounds", "invoices", *ERRORS, "histories with the same head in both verifiers")}
+                    name: {k: counts[k] for k in ("rounds", "invoices", *ERRORS, "paid with another amount than recorded",
+                                                  "histories with the same head in both verifiers") if k in counts}
                     for name, counts in free.items()},
                 "a worker sleeps longer than its lease": stalled(),
                 "edits of the file": history.result(),
@@ -115,13 +134,25 @@ def table(figures: dict[str, Any]) -> str:
     lines += [f"  {name:46} {row['payments']:5} payments in {row['runs']:4} runs, paid with the ledger {row['paid with the ledger']}, "
               f"with recipient and amount as the key {row['paid with recipient and amount as the key']}"
               for name, row in real["payments"].items()]
+    subjects = real["the subject of an earlier payment as the key, but another amount or recipient"]
+    lines.append(f"  the subject of an earlier payment, another amount or recipient: {subjects['payments']} in {subjects['runs']} runs, "
+                 f"answered with the recorded result {subjects['answered with the recorded result']}, "
+                 f"with must_match refused with the reason {subjects['refused with the reason, with must_match']}")
+    for name, group in figures["instalments and partial payments"].items():
+        lines.append(f"{name.capitalize()}: {group['payments']} payments of {group['contracts']} contracts, "
+                     f"{group['contracts paid in parts']} in parts")
+        for key, asked in group["keys"].items():
+            lines.append(f"  key: {key}")
+            lines += [f"    {what:50} " + ", ".join(f"{answer} {count}" for answer, count in answers.items())
+                      for what, answers in asked.items()]
     for title in ("crash test", "crash test, all processes at once"):
         for name, counts in figures[title].items():
             lines.append(f"{title.capitalize()}: {name}, {counts['rounds']} rounds")
             lines += [f"  {key:62} {wilson(counts[key], counts['rounds' if key.startswith('rounds') else 'invoices'])}"
                       for key in ERRORS]
             lines += [f"  {key:62} {counts[key]}" for key in ("not paid, although accepted by the bank and within the limit",
-                      "a person looked at the statement") if key in counts]
+                      "a person looked at the statement", "requests with another amount, refused",
+                      "paid with another amount than recorded") if key in counts]
     changed = figures["edits of the file"]
     lines.append(f"Edits of the file ({changed['files']} ledgers): found by verify, by the second verifier, of")
     for name, row in [*changed["single edits"].items(), *changed["whole chain computed again"].items(),

@@ -11,14 +11,14 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from decimal import ROUND_CEILING, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any
 
-from .policy import ALLOW, APPROVE, DENY, Budget, Policy, Request, to_decimal
+from .policy import ALLOW, APPROVE, DENY, Budget, Policy, Request, _currency, to_decimal
 
 PENDING = "pending"
 APPROVED = "approved"
@@ -28,6 +28,7 @@ EXECUTING = "executing"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 UNKNOWN = "unknown"
+CAME_TO_NOTHING = (FAILED, REJECTED, EXPIRED)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS actions (
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS events (
     prev_hash TEXT NOT NULL,
     hash TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS events_action ON events(action_id);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 GENESIS = "0" * 64
@@ -109,6 +111,22 @@ class InvalidState(LedgerError):
     pass
 
 
+class KeyConflict(LedgerError):
+    """A request came again under the key of a recorded one, but with other data. Nothing was done.
+
+    ``action`` is the recorded request. ``differences`` holds, for every name, what was recorded and what is asked.
+    """
+
+    def __init__(self, action: Action, differences: dict[str, tuple[Any, Any]]) -> None:
+        super().__init__(
+            f"Action {action.action} (id {action.id}, {action.status}) is recorded under the same key with other data: "
+            f"this request says {in_words(differences)}. Nothing was done. Tell the user. To go on with the recorded "
+            "request, repeat it with its data; another one needs a key of its own."
+        )
+        self.action = action
+        self.differences = differences
+
+
 class OutcomeUnknown(Exception):
     """Raise from an executor when it cannot tell whether the action took effect."""
 
@@ -123,7 +141,7 @@ class Action:
     amount: Decimal | None
     currency: str | None
     category: str | None
-    idempotent: bool
+    idempotent: bool | int
     status: str
     rule: str | None
     reason: str | None
@@ -213,6 +231,52 @@ def _same_numbers(value: Any) -> Any:
     return value
 
 
+def _alike(recorded: Any, asked: Any) -> bool:
+    """Is this the recorded value? 40, 40.0 and Decimal("40") are, although JSON keeps the last one as text."""
+    if _canonical(recorded) == _canonical(asked):
+        return True
+    if isinstance(recorded, dict) and isinstance(asked, Mapping):
+        return recorded.keys() == asked.keys() and all(_alike(value, asked[name]) for name, value in recorded.items())
+    if isinstance(recorded, list) and isinstance(asked, (list, tuple)):
+        return len(recorded) == len(asked) and all(map(_alike, recorded, asked))
+    if any(isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)) for value in (recorded, asked)):
+        return False
+    if isinstance(recorded, str) or isinstance(asked, str):
+        return str(recorded) == str(asked)
+    return Decimal(str(recorded)) == Decimal(str(asked))
+
+
+def in_words(differences: Mapping[str, Sequence[Any]]) -> str:
+    """What a request says and what is recorded: ``amount 45 instead of 40``."""
+    def short(value: Any) -> str:
+        text = str(value) if isinstance(value, Decimal) or _is_figure(value) else _canonical(value)
+        return text if len(text) <= 60 else text[:57] + "..."
+
+    return ", ".join(f"{name} {short(new)} instead of {short(old)}" for name, (old, new) in differences.items())
+
+
+def asked_in(event: Mapping[str, Any]) -> dict[str, Any]:
+    """The differences that a ``conflict`` in the history holds. Empty for any other event, and for a damaged one."""
+    found = _noted(event["data"], "differences")
+    fits = isinstance(found, dict) and all(isinstance(pair, list) and len(pair) == 2 for pair in found.values())
+    return found if fits and found else {}
+
+
+def more_about(event: Mapping[str, Any]) -> str:
+    """What a person should read next to the name of an event, if anything."""
+    asked, before = asked_in(event), _noted(event["data"], "after")
+    return f"asked for {in_words(asked)}" if asked else f"in place of {before}" if before else ""
+
+
+def _noted(data: Any, name: str) -> Any:
+    """A part of what an event has noted. None when it is not there, also in a damaged history."""
+    return data.get(name) if isinstance(data, dict) else None
+
+
+def _is_figure(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"\d+(\.\d+)?", value) is not None
+
+
 def _needs_event_loop(fn: Callable[..., Any]) -> bool:
     return any(inspect.iscoroutinefunction(f) or inspect.isasyncgenfunction(f) or inspect.isgeneratorfunction(f)
                for f in (fn, type(fn).__call__))
@@ -226,6 +290,52 @@ def _refuse_async(fn: Callable[..., Any]) -> None:
 
 def _request(action: Action) -> Request:
     return Request(action.agent, action.action, action.args, action.amount, action.currency, action.category)
+
+
+def _names(names: str | Iterable[str] | None) -> tuple[str, ...]:
+    return (names,) if isinstance(names, str) else tuple(names or ())
+
+
+@dataclass(frozen=True)
+class _Same:
+    """Which data of a request have to be those that are recorded under its key."""
+
+    names: tuple[str, ...] = ()
+    amount: str | None = None  # the argument from which the ledger takes the amount
+    currency: str | None = None
+    extra: str | None = None  # the argument that collects the ones without a name
+
+    def _flat(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        return {**args, **(args.get(self.extra) or {})} if self.extra is not None else dict(args)
+
+    def check(self, req: Request) -> None:
+        """A misspelt name would compare nothing, so it is an error."""
+        for name in {*self.names} - {"*", "amount", "currency", *self._flat(req.args)}:
+            raise ValueError(f"must_match names {name!r}, but this request for {req.action} has no such argument")
+
+    def differences(self, known: Action, req: Request, everything: bool = False) -> dict[str, tuple[Any, Any]]:
+        """Where a request says something else than the recorded one: what is recorded, and what is asked."""
+        old, new = self._flat(known.args), self._flat(req.args)
+        own: dict[str, tuple[Any, Any]] = {
+            "action": (known.action, req.action), "amount": (known.amount, req.amount),
+            "currency": (known.currency, req.currency), "category": (known.category, req.category)}
+        equal = {name: _currency(a) == _currency(b) if name == "currency" else a == b for name, (a, b) in own.items()}
+        names = {*own, *old, *new} if everything or "*" in self.names else {*self.names, *(["action"] if self.names else [])}
+        found: dict[str, tuple[Any, Any]] = {}
+        for name in sorted({{self.amount: "amount", self.currency: "currency"}.get(name, name) for name in names}):
+            if not equal.get(name, True):
+                found[name] = own[name]
+            elif name not in (self.amount, self.currency) and not _alike(old.get(name), new.get(name)):
+                found[name] = (old.get(name), new.get(name))
+        return found
+
+
+def _memory(idempotent: bool | float) -> int:
+    """How long the service behind a tool remembers a key: 0 for not at all, 1 for ever, otherwise the seconds."""
+    if idempotent not in (0, 1) and not 2 <= idempotent < float("inf"):
+        raise ValueError("idempotent must be True, False or the number of seconds for which the service remembers a key, "
+                         f"got {idempotent!r}")
+    return int(idempotent)
 
 
 def _state_hash(row: sqlite3.Row) -> str:
@@ -254,7 +364,7 @@ def _row_to_action(row: sqlite3.Row) -> Action:
     data = dict(row)
     data["args"] = json.loads(data["args"])
     data["amount"] = None if data["amount"] is None else Decimal(data["amount"])
-    data["idempotent"] = bool(data["idempotent"])
+    data["idempotent"] = data["idempotent"] if data["idempotent"] > 1 else bool(data["idempotent"])
     data["in_doubt"] = bool(data["in_doubt"])
     data["result"] = None if data["result"] is None else json.loads(data["result"])
     return Action(**data)
@@ -280,6 +390,7 @@ class Ledger:
         self.clock = clock
         self.lease = lease
         self._lock = threading.RLock()
+        self._here = threading.local()
         self._conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
@@ -349,11 +460,6 @@ class Ledger:
         record["hash"] = _event_hash(prev, record)
         db.execute(f"INSERT INTO events({', '.join(record)}) VALUES ({', '.join('?' * len(record))})",
                    tuple(record.values()))
-
-    def _by_key(self, key: str) -> Action | None:
-        with self._lock:
-            row = self._conn.execute("SELECT * FROM actions WHERE key = ?", (key,)).fetchone()
-        return None if row is None else _row_to_action(row)
 
     def _load(self, db: sqlite3.Connection, action_id: str) -> Action:
         row = db.execute("SELECT * FROM actions WHERE id = ? OR key = ?", (action_id, action_id)).fetchone()
@@ -442,70 +548,131 @@ class Ledger:
         currency: str | None = None,
         category: str | None = None,
         key: str | None = None,
-        idempotent: bool = False,
+        idempotent: bool | float = False,
+        must_match: str | Iterable[str] | None = None,
     ) -> Action:
         """Record an action an agent wants to take and decide it by the policy.
 
         The same ``key`` (by default derived from agent, action, arguments,
         amount and currency) always returns the same record, so an agent that
         repeats itself cannot create a second payment or a second e-mail.
+
+        ``must_match`` names the data that have to be the recorded ones when a
+        key comes again: arguments, ``"amount"``, ``"currency"``, or ``"*"``
+        for everything but the agent. Otherwise :class:`KeyConflict` is raised
+        and noted in the history.
+
+        ``idempotent`` says that the service behind the tool removes duplicates
+        by the key of the action: ``True``, or the number of seconds for which
+        it remembers a key.
         """
-        args = dict(args or {})
-        amount_dec = _amount(amount)
-        key = key or self.make_key(agent, action, args, amount_dec, currency)
-        req = Request(agent, action, args, amount_dec, currency, category)
+        req = Request(agent, action, dict(args or {}), _amount(amount), currency, category)
+        return self._propose(req, key, idempotent, _Same(_names(must_match)))
+
+    def _propose(self, req: Request, key: str | None, idempotent: bool | float, same: _Same, *, runs: bool = False,
+                 replaces: bool = False) -> Action:
+        """The record of a request: a known one, or a new one that is decided at once.
+
+        ``runs`` says that the caller goes on to run it. With ``replaces`` a
+        request that came to nothing gives its place to one with other data.
+        Everything happens in one transaction, so of all the records that a
+        key has had at most one is alive, also when many ask at the same time.
+        """
+        same.check(req)
+        memory = _memory(idempotent)
+        key = key or self.make_key(req.agent, req.action, req.args, req.amount, req.currency)
+        refusal: LedgerError | None = None
         with self._tx() as db:
-            existing = db.execute("SELECT * FROM actions WHERE key = ?", (key,)).fetchone()
             now = self.clock()
-            if existing is not None:
-                known = _row_to_action(existing)
-                return self._expire(db, known.id, now) if self._overdue(known, now) else known
-            decision, rule = self.policy.decide(req)
-            reason = f"rule '{rule}'"
-            if decision == ALLOW:
-                over = self._exceeded(db, req, now)
-                if over:
-                    decision = DENY if any(b.on_exceed == DENY for b in over) else APPROVE
-                    reason = "budget '" + "', '".join(b.label() for b in over) + "' would be exceeded"
-            status = {ALLOW: APPROVED, APPROVE: PENDING, DENY: REJECTED}[decision]
-            action_id = uuid.uuid4().hex
-            ttl = self.policy.approval_ttl
-            expires = now + ttl if status == PENDING and ttl is not None else None
-            db.execute(
-                "INSERT INTO actions(id, key, agent, action, args, amount, currency, category, idempotent, "
-                "status, rule, reason, created_at, decided_at, decided_by, expires_at, budget_state, reserved_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (action_id, key, agent, action, _canonical(args), None if amount_dec is None else str(amount_dec),
-                 currency, category, int(idempotent), status, rule, reason, now,
-                 now if status != PENDING else None, "policy" if status != PENDING else None, expires,
-                 "reserved" if status == APPROVED else "none", now if status == APPROVED else None),
-            )
-            self._event(db, action_id, "proposed", status, agent,
-                        {"action": action, "args": args, "amount": None if amount_dec is None else str(amount_dec),
-                         "currency": currency, "category": category, "key": key, "idempotent": idempotent,
-                         "decision": decision, "reason": reason})
-            return self._load(db, action_id)
+            line = [self._expire(db, a.id, now) if self._overdue(a, now) else a for a in self._line(db, key)[:None if replaces else 1]]
+            alive = [a for a in line if a.status not in CAME_TO_NOTHING]
+            fitting = alive or [a for a in line if not replaces or not same.differences(a, req, everything=True)]
+            if not fitting:
+                return self._record(db, req, key, memory, now, line)
+            known = next((a for a in fitting if a.status == SUCCEEDED), fitting[-1])
+            refusal = self._conflict(db, known, req, same.differences(known, req))
+            if runs and refusal is None and self._did_not_happen(db, known) and not same.differences(known, req, everything=True):
+                known, refusal = self._reopen(db, known, now, req.agent)
+        if refusal is not None:
+            raise refusal
+        return known
 
-    def _propose_once(self, same: Any, action: str, args: Mapping[str, Any], **request: Any) -> Action:
-        """Propose what ``same`` stands for, unless it is already done or on its way.
+    def _line(self, db: sqlite3.Connection, key: str) -> list[Action]:
+        """The records that a key has had one after the other. Each took the place of one that came to nothing."""
+        line = []
+        while (row := db.execute("SELECT * FROM actions WHERE key = ?", (key,)).fetchone()) is not None:
+            line.append(_row_to_action(row))
+            key = self._next_key(line[-1])
+        return line
 
-        A request that came to nothing gives its place to one with other
-        arguments. The key of the next one follows from the key of the last,
-        so processes that ask at the same time still share one record.
-        """
-        if same is None or same == "":
-            return self.propose(action, args, **request)
-        self.expire()
-        stored = json.loads(_canonical(args))
-        key, tried = self.make_key("", action, {"key": same}), ""
-        while (known := self._by_key(key)) is not None:
-            if known.status not in (FAILED, REJECTED, EXPIRED):
-                tried = ""
+    def _next_key(self, action: Action) -> str:
+        return self.make_key("", action.action, {"after": action.key})
+
+    def _instead(self, db: sqlite3.Connection, action: Action) -> Action | None:
+        """Another record of the same key that is alive. Then this one must not start."""
+        first, seen = action, {action.id}
+        while (row := db.execute("SELECT data FROM events WHERE action_id = ? AND event = 'proposed'", (first.id,)).fetchone()) is not None:
+            before = _noted(json.loads(row["data"]), "after")
+            if before is None or before in seen:
                 break
-            if known.args == stored:
-                tried = key
-            key = self.make_key("", action, {"key": same, "after": key})
-        return self.propose(action, args, key=tried or key, **request)
+            seen.add(before)
+            first = self._load(db, before)
+        return next((a for a in self._line(db, first.key) if a.id != action.id and a.status not in CAME_TO_NOTHING), None)
+
+    def _did_not_happen(self, db: sqlite3.Connection, action: Action) -> bool:
+        """Has a person recorded that the last run of this action took no effect?"""
+        last = db.execute("SELECT event FROM events WHERE action_id = ? AND event IN ('failed', 'resolved') "
+                          "ORDER BY seq DESC LIMIT 1", (action.id,)).fetchone()
+        return action.status == FAILED and last is not None and last["event"] == "resolved"
+
+    def _reopen(self, db: sqlite3.Connection, action: Action, now: float, agent: str) -> tuple[Action, LedgerError | None]:
+        """What did not happen may happen yet. It was approved before, and takes its room in the budgets once more."""
+        if self._exceeded(db, _request(action), now):
+            return action, BudgetExceeded(f"retrying action {action.id} would exceed a budget")
+        self._set(db, action.id, status=APPROVED, error=None, budget_state="reserved", reserved_at=now)
+        self._event(db, action.id, "reopened", APPROVED, agent)
+        return self._load(db, action.id), None
+
+    def _conflict(self, db: sqlite3.Connection, known: Action, req: Request,
+                  differences: dict[str, tuple[Any, Any]]) -> KeyConflict | None:
+        """Note that other data came under a recorded key. An agent that asks again and again is noted once."""
+        if not differences:
+            return None
+        data = {"differences": differences}
+        noted = db.execute("SELECT 1 FROM events WHERE action_id = ? AND event = 'conflict' AND actor = ? AND data = ?",
+                           (known.id, req.agent, _canonical(data))).fetchone()
+        if noted is None:
+            self._event(db, known.id, "conflict", known.status, req.agent, data)
+        return KeyConflict(known, differences)
+
+    def _record(self, db: sqlite3.Connection, req: Request, key: str, memory: int, now: float, line: list[Action]) -> Action:
+        """Decide a request that has not been seen before, and store it. ``line`` holds those whose place it takes."""
+        key = self._next_key(line[-1]) if line else key
+        decision, rule = self.policy.decide(req)
+        reason = f"rule '{rule}'"
+        if decision == ALLOW:
+            over = self._exceeded(db, req, now)
+            if over:
+                decision = DENY if any(b.on_exceed == DENY for b in over) else APPROVE
+                reason = "budget '" + "', '".join(b.label() for b in over) + "' would be exceeded"
+        status = {ALLOW: APPROVED, APPROVE: PENDING, DENY: REJECTED}[decision]
+        action_id = uuid.uuid4().hex
+        ttl = self.policy.approval_ttl
+        expires = now + ttl if status == PENDING and ttl is not None else None
+        amount = None if req.amount is None else str(req.amount)
+        db.execute(
+            "INSERT INTO actions(id, key, agent, action, args, amount, currency, category, idempotent, "
+            "status, rule, reason, created_at, decided_at, decided_by, expires_at, budget_state, reserved_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (action_id, key, req.agent, req.action, _canonical(req.args), amount, req.currency, req.category, memory,
+             status, rule, reason, now, now if status != PENDING else None, "policy" if status != PENDING else None,
+             expires, "reserved" if status == APPROVED else "none", now if status == APPROVED else None),
+        )
+        self._event(db, action_id, "proposed", status, req.agent,
+                    {"action": req.action, "args": req.args, "amount": amount, "currency": req.currency,
+                     "category": req.category, "key": key, "idempotent": memory if memory > 1 else bool(memory),
+                     "decision": decision, "reason": reason, **({"after": line[-1].id} if line else {})})
+        return self._load(db, action_id)
 
     def approve(self, action_id: str, by: str, note: str = "", *, override_budget: bool = False) -> Action:
         """A person approves a pending action. Budgets are checked again at this moment."""
@@ -558,6 +725,14 @@ class Ledger:
 
     # ------------------------------------------------------------------ executing
 
+    @property
+    def running(self) -> Action:
+        """The action that this thread is running. A guarded tool hands its ``key`` to a service that removes duplicates."""
+        action: Action | None = getattr(self._here, "action", None)
+        if action is None:
+            raise LedgerError("no action is running in this thread")
+        return action
+
     def execute(self, action_id: str, executor: Callable[[Action], Any], *, retry_failed: bool = False) -> Any:
         """Run an approved action at most once and record the outcome.
 
@@ -569,13 +744,20 @@ class Ledger:
         Raise :class:`OutcomeUnknown` from the executor when it cannot tell
         whether the action took effect.
         """
+        return self._execute(action_id, executor, retry_failed)
+
+    def _execute(self, action_id: str, executor: Callable[[Action], Any], retry_failed: bool = False,
+                 req: Request | None = None, same: _Same = _Same()) -> Any:
+        """``req`` is the request of a caller who brings both the data and the executor. The action was decided with
+        the recorded data, so it does not start for any other."""
         _refuse_async(executor)
         with self._tx() as db:
-            action, refusal = self._claim(db, self._load(db, action_id), retry_failed)
+            action, refusal = self._claim(db, self._load(db, action_id), retry_failed, req, same)
         if refusal is not None:
             raise refusal
         if action.status == SUCCEEDED:
             return action.result
+        outer, self._here.action = getattr(self._here, "action", None), action
         try:
             result = executor(action)
             if isinstance(result, Awaitable) or inspect.isgenerator(result):
@@ -587,12 +769,15 @@ class Ledger:
             text = f"{type(error).__name__}: {_message(error)}"
             self._finish(action, FAILED, "failed", {"error": text}, error=text, budget_state="released")
             raise
+        finally:
+            self._here.action = outer
         stored = _storable(result)
         self._finish(action, SUCCEEDED, "succeeded", {}, result=stored, error=None, budget_state="spent",
                      lease_until=None)
         return json.loads(stored)
 
-    def _claim(self, db: sqlite3.Connection, action: Action, retry_failed: bool) -> tuple[Action, LedgerError | None]:
+    def _claim(self, db: sqlite3.Connection, action: Action, retry_failed: bool, req: Request | None,
+               same: _Same) -> tuple[Action, LedgerError | None]:
         """Move the action to ``executing``, or say why it must not run. State found on the way is kept."""
         now = self.clock()
         if action.status == SUCCEEDED:
@@ -603,7 +788,7 @@ class Ledger:
             if action.lease_until is not None and now < action.lease_until:
                 return action, InDoubt(f"action {action.id} is being executed right now")
             action = self._interrupt(db, action.id)
-        if action.status == UNKNOWN and not action.idempotent:
+        if action.status == UNKNOWN and not self._may_repeat(db, action, now):
             return action, InDoubt(f"action {action.id} may already have taken effect; resolve it first")
         if action.status == FAILED and not retry_failed:
             return action, InvalidState(f"action {action.id} failed: {action.error}")
@@ -611,6 +796,12 @@ class Ledger:
             return action, ApprovalRequired(action)
         if action.status in (REJECTED, EXPIRED):
             return action, ActionRejected(action)
+        if req is not None:
+            conflict = self._conflict(db, action, req, same.differences(action, req, everything=True))
+            if conflict is not None:
+                return action, conflict
+        if (other := self._instead(db, action)) is not None:
+            return action, InvalidState(f"action {action.id} does not run: action {other.id} under the same key is {other.status}")
         if action.status == FAILED:
             if self._exceeded(db, _request(action), now):
                 return action, BudgetExceeded(f"retrying action {action.id} would exceed a budget")
@@ -620,6 +811,13 @@ class Ledger:
                   attempts=action.attempts + 1, in_doubt=int(in_doubt), error=None)
         self._event(db, action.id, "started", EXECUTING, "executor", {"attempt": action.attempts + 1})
         return self._load(db, action.id), None
+
+    def _may_repeat(self, db: sqlite3.Connection, action: Action, now: float) -> bool:
+        """Will the service recognise the key of an action whose outcome is unknown, also at the end of another run?"""
+        if action.idempotent is True or not action.idempotent:
+            return bool(action.idempotent)
+        first = db.execute("SELECT MIN(at) AS at FROM events WHERE action_id = ? AND event = 'started'", (action.id,)).fetchone()
+        return bool(now + self.lease <= (first["at"] or 0) + action.idempotent)
 
     def _finish(self, run: Action, status: str, event: str, data: Mapping[str, Any], **fields: Any) -> None:
         """Record how a run ended, unless a later run or a person has settled the action in the meantime.
@@ -646,7 +844,10 @@ class Ledger:
         return self._load(db, action_id)
 
     def resolve(self, action_id: str, outcome: str, by: str, *, result: Any = None, note: str = "") -> Action:
-        """A person states what really happened to an ``unknown`` or stuck action."""
+        """A person states what really happened to an ``unknown`` or stuck action.
+
+        ``"failed"`` means that it took no effect. The next call of the guarded tool with the same data then runs it again.
+        """
         if outcome not in (SUCCEEDED, FAILED):
             raise ValueError("outcome must be 'succeeded' or 'failed'")
         with self._tx() as db:
@@ -667,16 +868,33 @@ class Ledger:
             rows = db.execute("SELECT id FROM actions WHERE status = ? AND lease_until < ?", (EXECUTING, now)).fetchall()
             return [self._interrupt(db, row["id"]) for row in rows]
 
-    def run(self, action: str, args: Mapping[str, Any] | None, executor: Callable[[Action], Any], **propose: Any) -> Any:
-        """Propose and, if allowed, execute in one call. Raises ApprovalRequired or ActionRejected otherwise."""
-        return self._run(self.propose(action, args, **propose), executor)
+    def run(
+        self,
+        action: str,
+        args: Mapping[str, Any] | None,
+        executor: Callable[[Action], Any],
+        *,
+        agent: str = "agent",
+        amount: Decimal | float | str | int | None = None,
+        currency: str | None = None,
+        category: str | None = None,
+        key: str | None = None,
+        idempotent: bool | float = False,
+        must_match: str | Iterable[str] | None = None,
+    ) -> Any:
+        """Propose and, if allowed, execute in one call. Raises ApprovalRequired or ActionRejected otherwise.
 
-    def _run(self, record: Action, executor: Callable[[Action], Any]) -> Any:
+        Under a key of your own the action starts only with the recorded data. The other options are those of :meth:`propose`.
+        """
+        req, same = Request(agent, action, dict(args or {}), _amount(amount), currency, category), _Same(_names(must_match))
+        return self._run(self._propose(req, key, idempotent, same, runs=True), executor, req, same)
+
+    def _run(self, record: Action, executor: Callable[[Action], Any], req: Request, same: _Same) -> Any:
         if record.status == PENDING:
             raise ApprovalRequired(record)
         if record.status in (REJECTED, EXPIRED):
             raise ActionRejected(record)
-        return self.execute(record.id, executor)
+        return self._execute(record.id, executor, req=req, same=same)
 
     def drain(self, handlers: Mapping[str, Callable[[Action], Any]]) -> list[tuple[Action, Any]]:
         """Execute every approved action that has a handler, for example after people approved them."""
@@ -698,7 +916,8 @@ class Ledger:
     def guard(self, action: str | None = None, *, agent: str = "agent", amount: str | Callable[[dict[str, Any]], Any] | None = None,
               currency: str | Callable[[dict[str, Any]], Any] | None = None, category: str | None = None,
               key: str | Callable[[dict[str, Any]], Any] | None = None,
-              idempotent: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+              must_match: str | Iterable[str] | None = None,
+              idempotent: bool | float = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator for a tool function: every call goes through the ledger.
 
         ``amount``, ``currency`` and ``key`` name an argument of the tool (or
@@ -707,6 +926,18 @@ class Ledger:
         other arguments say and whichever agent asks. A request that failed or
         was refused may come again with other arguments and is then decided
         anew. Without a key, or when it gives nothing, every argument counts.
+
+        ``must_match`` names the arguments that have to be the recorded ones
+        when a key comes again, for example ``("supplier", "amount",
+        "currency")``, or ``"*"`` for all. A call that says something else
+        raises :class:`KeyConflict` instead of returning the result of another
+        request. An action that still has to run, for example after an
+        approval, starts only for exactly the recorded data, with or without
+        ``must_match``.
+
+        ``idempotent`` says that the service behind the tool removes duplicates
+        by key: ``True``, or the number of seconds for which it remembers one.
+        The tool finds the key in ``ledger.running.key``.
 
         When the policy needs a person, the call raises
         :class:`ApprovalRequired` with a message for the agent.
@@ -733,6 +964,15 @@ class Ledger:
             for what, argument in (("amount", amount), ("key", key)):
                 if isinstance(argument, str) and argument not in signature.parameters and extra is None:
                     raise ValueError(f"{name} has no argument {argument!r} to take the {what} from")
+            known = {*signature.parameters, "*", *(what for what, how in (("amount", amount), ("currency", currency)) if how is not None)}
+            for argument in _names(must_match):
+                if key is None:
+                    raise ValueError("must_match needs a key: without one, a call with other data is another request")
+                if argument not in known and extra is None:
+                    raise ValueError(f"{name} has no argument {argument!r} that must match")
+            sources = [how if isinstance(how, str) and (how in signature.parameters or extra is not None) else None
+                       for how in (amount, currency)]
+            same = _Same(_names(must_match), sources[0], sources[1], extra)
 
             @functools.wraps(fn)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -740,11 +980,11 @@ class Ledger:
                 bound.apply_defaults()
                 recorded = dict(bound.arguments)
                 values = {**recorded, **recorded[extra]} if extra is not None else recorded
-                record = self._propose_once(
-                    pick_key(values), name, recorded, agent=agent, amount=pick_amount(values),
-                    currency=pick_currency(values), category=category, idempotent=idempotent,
-                )
-                return self._run(record, lambda act: fn(*bound.args, **bound.kwargs))
+                req = Request(agent, name, recorded, _amount(pick_amount(values)), pick_currency(values), category)
+                about = pick_key(values)
+                own = None if about is None or about == "" else self.make_key("", name, {"key": about})
+                record = self._propose(req, own, idempotent, same, runs=True, replaces=own is not None)
+                return self._run(record, lambda act: fn(*bound.args, **bound.kwargs), req, same)
 
             return wrapper
 

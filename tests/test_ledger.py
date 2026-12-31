@@ -26,6 +26,7 @@ from brillq_ledger import (
     BudgetExceeded,
     InDoubt,
     InvalidState,
+    KeyConflict,
     Ledger,
     LedgerError,
     OutcomeUnknown,
@@ -599,7 +600,7 @@ def test_one_invoice_asked_for_by_many_at_once_is_paid_once(tmp_path):
             barrier.wait()
             try:
                 answers.append(tool(ledger)("INV-1", account))
-            except InDoubt as error:
+            except (InDoubt, KeyConflict) as error:
                 answers.append(str(error))
 
     threads = [threading.Thread(target=ask, args=(f"account {i}",)) for i in range(4)]
@@ -608,9 +609,10 @@ def test_one_invoice_asked_for_by_many_at_once_is_paid_once(tmp_path):
     for thread in threads:
         thread.join()
     assert len(paid) == 1 and len(answers) == 4
-    assert all(answer == paid[0] or "is being executed right now" in answer for answer in answers)
+    assert all(answer == paid[0] or "is being executed right now" in answer or "with other data" in answer for answer in answers)
     with Ledger(path) as ledger:
         assert [a.status for a in ledger.history(oldest_first=True)] == [FAILED, SUCCEEDED] and ledger.verify()[0]
+        assert ledger.history()[0].args["account"] == paid[0]  # what is recorded is what was paid
 
 
 def test_a_call_without_a_key_is_told_apart_by_every_argument():

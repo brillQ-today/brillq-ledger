@@ -1,4 +1,4 @@
-"""The built-in tour: an agent that pays invoices, retries, splits payments and loses a bank answer."""
+"""The built-in tour: an agent that pays invoices, retries, gets an amount wrong, splits payments and loses a bank answer."""
 
 from __future__ import annotations
 
@@ -21,7 +21,15 @@ from ._console import (
     warn,
     welcome,
 )
-from .ledger import ApprovalRequired, InDoubt, Ledger, LedgerError, OutcomeUnknown
+from .ledger import (
+    ApprovalRequired,
+    InDoubt,
+    KeyConflict,
+    Ledger,
+    LedgerError,
+    OutcomeUnknown,
+    in_words,
+)
 from .policy import Budget, Policy, Rule
 
 NAME = "brillQ Ledger"
@@ -53,7 +61,7 @@ def run(report: str | None = None) -> int:
         )
         ledger = Ledger(path, policy)
 
-        @ledger.guard(agent="buyer", amount="amount", currency="EUR")
+        @ledger.guard(agent="buyer", amount="amount", currency="EUR", key="invoice", must_match=("supplier", "amount"))
         def pay(supplier: str, amount: float, invoice: str) -> str:
             transfers.append((supplier, amount))
             if supplier == "umbrella":
@@ -66,7 +74,13 @@ def run(report: str | None = None) -> int:
             pay("acme", 40, "INV-1")
         ok(f"pay acme 40 EUR, called 4 times by a retrying agent: the bank was charged {len(transfers)} time")
 
-        heading("2. A larger payment")
+        heading("2. The same invoice, another amount")
+        try:
+            pay("acme", 45, "INV-1")
+        except KeyConflict as conflict:
+            ok(f"the agent is told, not paid: {in_words(conflict.differences)}, bank transfers still {len(transfers)}")
+
+        heading("3. A larger payment")
         try:
             pay("globex", 700, "INV-2")
         except ApprovalRequired as wait:
@@ -75,7 +89,7 @@ def run(report: str | None = None) -> int:
         pay("globex", 700, "INV-2")
         ok(f"approved by anna, then paid once: bank transfers {len(transfers)}")
 
-        heading("3. Splitting to stay under the approval limit")
+        heading("4. Splitting to stay under the approval limit")
         paid = 0
         for number in range(3, 9):  # pragma: no branch  (the budget ends it)
             try:
@@ -87,7 +101,7 @@ def run(report: str | None = None) -> int:
                 ok(f"six 99 EUR payments: {paid} paid, then refused: {reason}")
                 break
 
-        heading("4. The bank does not answer")
+        heading("5. The bank does not answer")
         with contextlib.suppress(InDoubt):
             pay("umbrella", 60, "INV-9")
         before = len(transfers)
@@ -98,7 +112,7 @@ def run(report: str | None = None) -> int:
         unknown = [a for a in ledger.history(limit=50) if a.status == "unknown"]
         warn(f"{len(unknown)} action marked unknown, a person checks the statement and records what happened")
 
-        heading("5. Someone edits the history")
+        heading("6. Someone edits the history")
         intact, _ = ledger.verify()
         ledger.close()
         with sqlite3.connect(path) as raw:

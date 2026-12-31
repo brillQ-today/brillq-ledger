@@ -28,9 +28,18 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from brillq_ledger import Budget, InvalidState, Ledger, LedgerError, OutcomeUnknown, Policy, Rule
+from brillq_ledger import (
+    Action,
+    Budget,
+    InvalidState,
+    Ledger,
+    LedgerError,
+    OutcomeUnknown,
+    Policy,
+    Rule,
+)
 
-INVOICES, WORKERS, LEASE, PASSES = 10, 2, 300.0, 60
+INVOICES, WORKERS, LEASE, PASSES, PARTS = 10, 2, 300.0, 60, 5
 NOON = 1_767_182_400.0  # 31 December 2025, 12:00 UTC
 # What happens to one call of the bank, and to one SQL statement of the system under test.
 FATES = {"dies before paying": 0.08, "dies after paying": 0.08, "no answer, not paid": 0.04, "no answer, but paid": 0.04}
@@ -80,10 +89,13 @@ def clock() -> float:
 # ---------------------------------------------------------------------------------------------- the invoices and the bank
 
 class Round:
-    def __init__(self, seed: int) -> None:
+    def __init__(self, seed: int, instalments: bool = False) -> None:
         rng = random.Random(f"round {seed}")
         self.seed = seed
         self.amounts = {f"INV-{seed}-{i}": Decimal(rng.randrange(1000, 20000)) / 100 for i in range(INVOICES)}
+        if instalments:  # the parts of a contract are all alike
+            names = list(self.amounts)
+            self.amounts = {name: self.amounts[names[i - i % PARTS]] for i, name in enumerate(names)}
         self.declined = {invoice for invoice in self.amounts if rng.random() < DECLINED}
         # Most invoices fit into the daily limit, but not all of them.
         self.limit = (sum(self.amounts.values(), Decimal(0)) * Decimal(rng.randrange(60, 110)) / 100).quantize(Decimal(1))
@@ -109,7 +121,7 @@ class Bank:
     def has_paid(self, invoice: str) -> bool:
         return any(line["paid"] == invoice for line in self.lines("paid"))
 
-    def pay(self, invoice: str, key: str = "") -> str:
+    def pay(self, invoice: str, key: str = "", amount: Decimal | None = None) -> str:
         self._write(asked=invoice)
         attempt = sum(line["asked"] == invoice for line in self.lines("asked"))
         # The same call of the same invoice meets the same fate, whichever system makes it.
@@ -123,7 +135,7 @@ class Bank:
         if fate == "no answer, not paid":
             raise NoAnswer
         if not key or all(line["key"] != key for line in self.lines("paid")):
-            self._write(paid=invoice, amount=str(self.round.amounts[invoice]), key=key)
+            self._write(paid=invoice, amount=str(self.round.amounts[invoice] if amount is None else amount), key=key)
         me.point()
         if fate == "dies after paying":
             die()
@@ -147,6 +159,9 @@ class WithLedger:
 
     def open(self) -> Ledger:
         return Ledger(self.file, self.policy, clock=clock, lease=LEASE)
+
+    def invoice(self, action: Action) -> str:
+        return str(action.args["invoice"])
 
     def work(self, index: int) -> None:
         ledger = self.open()
@@ -183,7 +198,7 @@ class WithLedger:
                 continue  # a worker runs it again by itself
             me.point()
             try:
-                ledger.resolve(action.id, "succeeded" if self.bank.has_paid(action.args["invoice"]) else "failed", by="anna")
+                ledger.resolve(action.id, "succeeded" if self.bank.has_paid(self.invoice(action)) else "failed", by="anna")
             except InvalidState:
                 if not action.idempotent:
                     raise  # otherwise a worker has run it again and settled it while the person was looking
@@ -194,9 +209,11 @@ class WithLedger:
             left = [a for a in actions if a.status not in ("succeeded", "rejected", "failed")]
             # Failed because a person said so: it is paid in the next pass, unless the limit has been used up since.
             spent = Decimal(ledger.budgets()[0]["spent"])
-            left += [a for a in actions if a.status == "failed" and ledger.events(a.id)[-1]["event"] == "resolved"
-                     and spent + self.round.amounts[a.args["invoice"]] <= self.round.limit]
-            return len(actions) == INVOICES and not left
+            paid = {self.invoice(a) for a in actions if a.status == "succeeded"}
+            left += [a for a in actions if a.status == "failed" and self.invoice(a) not in paid and a.amount is not None
+                     and [e for e in ledger.events(a.id) if e["event"] != "conflict"][-1]["event"] == "resolved"
+                     and spent + a.amount <= self.round.limit]
+            return len({self.invoice(a) for a in actions}) == INVOICES and not left
 
     def says(self) -> dict[str, str]:
         with self.open() as ledger:
@@ -205,7 +222,9 @@ class WithLedger:
                 raise AssertionError(why)
             words = {"succeeded": "paid", "failed": "not paid", "rejected": "not paid"}
             self.asked["a person looked at the statement"] = sum(e["event"] == "resolved" for e in ledger.events())
-            return {a.args["invoice"]: words.get(a.status, a.status) for a in ledger.history(limit=-1)}
+            said = {self.invoice(a): words.get(a.status, a.status) for a in ledger.history(limit=-1, oldest_first=True)}
+            # An invoice may have come to nothing under one amount and be paid under another.
+            return {**said, **{self.invoice(a): "paid" for a in ledger.history(status="succeeded", limit=-1)}}
 
 
 class WithLedgerAndKey(WithLedger):
@@ -218,6 +237,46 @@ class WithLedgerButPlainErrors(WithLedger):
     """The same with a tool that reports a missing answer as an ordinary error, not as OutcomeUnknown."""
 
     says_no_answer = False
+
+
+class WithInstalments(WithLedger):
+    """Two contracts are paid in five equal instalments each, through a guarded tool. For some instalments the second worker
+    has an old copy of the contract, with another amount. What the bank gets has to be what the ledger says."""
+
+    def __init__(self, folder: Path, round_: Round, bank: Bank) -> None:
+        super().__init__(folder, round_, bank)
+        rng = random.Random(f"old copies {round_.seed}")
+        self.old = {invoice: amount + 10 for invoice, amount in round_.amounts.items() if rng.random() < 0.3}
+
+    def invoice(self, action: Action) -> str:
+        return f"INV-{self.round.seed}-{action.args['contract'] * PARTS + action.args['part'] - 1}"
+
+    def work(self, index: int) -> None:
+        ledger = self.open()
+
+        @ledger.guard(agent=f"worker {index}", amount="amount", currency="EUR", key=lambda asked: (asked["contract"], asked["part"]),
+                      must_match=("amount", "currency"))
+        def pay(contract: int, part: int, amount: Decimal) -> str:
+            try:
+                return self.bank.pay(self.invoice(ledger.running), amount=amount)
+            except NoAnswer as error:
+                raise OutcomeUnknown("the bank did not answer") from error
+
+        for invoice in self.round.orders[index]:
+            me.point()
+            contract, part = divmod(list(self.round.amounts).index(invoice), PARTS)
+            amount = self.old.get(invoice, self.round.amounts[invoice]) if index else self.round.amounts[invoice]
+            with suppress(LedgerError, Declined):
+                pay(contract, part + 1, amount)
+
+    def says(self) -> dict[str, str]:
+        said = super().says()
+        with self.open() as ledger:
+            recorded = {self.invoice(a): a.amount for a in ledger.history(status="succeeded", limit=-1)}
+            self.asked["requests with another amount, refused"] = sum(e["event"] == "conflict" for e in ledger.events())
+        self.asked["paid with another amount than recorded"] = sum(
+            recorded.get(line["paid"]) != Decimal(line["amount"]) for line in self.bank.lines("paid"))
+        return said
 
 
 class Table:
@@ -331,6 +390,7 @@ SYSTEMS: dict[str, Callable[[Path, Round, Bank], Any]] = {
     "brillQ Ledger": WithLedger,
     "brillQ Ledger, the bank recognises the key": WithLedgerAndKey,
     "brillQ Ledger, a missing answer reported as an error": WithLedgerButPlainErrors,
+    "brillQ Ledger, equal instalments": WithInstalments,
     "look it up, then pay": LookUpThenPay,
     "claim it, then pay": ClaimThenPay,
     "retry without a record": RetryWithoutRecord,
@@ -471,7 +531,7 @@ def play(system: Any, rng: random.Random, name: str, move: Callable[..., float])
 def judge(round_: Round, bank: Bank, says: dict[str, str]) -> dict[str, int]:
     """Compare what a system believes with the file of the bank."""
     paid = Counter(line["paid"] for line in bank.lines("paid"))
-    total = sum((round_.amounts[invoice] * n for invoice, n in paid.items()), Decimal(0))
+    total = sum((Decimal(line["amount"]) for line in bank.lines("paid")), Decimal(0))
     word = {invoice: says.get(invoice, "never heard of it") for invoice in round_.amounts}
     return {
         "invoices": len(round_.amounts),
@@ -492,7 +552,7 @@ def rounds(name: str, first: int, last: int, folder: Path, move: Callable[..., f
     for seed in range(first, last + 1):
         place = folder / f"{list(SYSTEMS).index(name)}-{seed}"
         place.mkdir(parents=True)
-        round_ = Round(seed)
+        round_ = Round(seed, instalments=SYSTEMS[name] is WithInstalments)
         bank = Bank(place / "bank.jsonl", round_)
         system = SYSTEMS[name](place, round_, bank)
         counts = play(system, random.Random(f"turns {seed}"), str(seed), move)
