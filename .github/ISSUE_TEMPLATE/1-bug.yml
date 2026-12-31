@@ -7,7 +7,7 @@ body:
       value: |
         Thank you for telling us. A policy and the few calls that lead to the problem are enough; the history of a test ledger helps (`brillq-ledger export`).
 
-        Please use made-up data. A security problem does not belong here: [SECURITY.md](https://github.com/brillQ824/brillq-ledger/blob/main/SECURITY.md) says how to report it.
+        Please use made-up data. A security problem does not belong here: [SECURITY.md](https://github.com/brillQ-today/brillq-ledger/blob/main/SECURITY.md) says how to report it.
   - type: textarea
     id: example
     attributes:

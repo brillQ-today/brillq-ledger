@@ -4,7 +4,7 @@ brillQ Ledger stands between an agent and the tools that act. A security problem
 
 ## Report a vulnerability
 
-Please do not open a public issue for it. Write to [hello@brillq.today](mailto:hello@brillq.today?subject=Security%20of%20brillq-ledger), or use **Report a vulnerability** on the [security page](https://github.com/brillQ824/brillq-ledger/security) where GitHub shows that button.
+Please do not open a public issue for it. Write to [hello@brillq.today](mailto:hello@brillq.today?subject=Security%20of%20brillq-ledger), or use **Report a vulnerability** on the [security page](https://github.com/brillQ-today/brillq-ledger/security) where GitHub shows that button.
 
 A good report names the commit or version you used, the smallest input that shows the problem (made-up data, please), what happens, and what an attacker gains by it.
 
@@ -37,7 +37,7 @@ In every brillQ library also: a report page that runs a script or loads somethin
 
 ## Known limits
 
-These follow from how the library works. They are not vulnerabilities, and the [README](README.md) has more of them; ideas for narrowing them are welcome as ordinary [issues](https://github.com/brillQ824/brillq-ledger/issues).
+These follow from how the library works. They are not vulnerabilities, and the [README](README.md) has more of them; ideas for narrowing them are welcome as ordinary [issues](https://github.com/brillQ-today/brillq-ledger/issues).
 
 - **Arguments, results and errors are stored as plain text.** Protect the file like the data in it, and keep passwords and keys out of the arguments.
 - **Someone who may write to the file can replace it** or compute the whole chain again. Keep the head hash that `verify` prints in another place to notice that.
@@ -45,4 +45,4 @@ These follow from how the library works. They are not vulnerabilities, and the [
 
 ## Where the code comes from
 
-Install brillQ Ledger from [this repository](https://github.com/brillQ824/brillq-ledger). A package called `brillq-ledger` in a place that this repository does not link to is not ours.
+Install brillQ Ledger from [this repository](https://github.com/brillQ-today/brillq-ledger). A package called `brillq-ledger` in a place that this repository does not link to is not ours.

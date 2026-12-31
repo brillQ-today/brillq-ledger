@@ -2,7 +2,7 @@
 name: brillq-ledger
 description: Put the side-effect tools of an AI agent (payments, e-mails, orders, record changes, deletions) behind approval rules, exactly-once execution and spending limits with the brillq-ledger library. Use when an agent gets tools that change the outside world, when duplicate actions or runaway spending must be prevented, or when a person must approve some actions.
 license: Apache-2.0
-compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install git+https://github.com/brillQ824/brillq-ledger).
+compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install git+https://github.com/brillQ-today/brillq-ledger).
 ---
 
 # Guarding agent actions with brillq-ledger

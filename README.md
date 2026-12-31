@@ -10,9 +10,9 @@
 <p align="center"><b>Agents that pay, send and delete: approved, exactly once, within budget.</b></p>
 
 <p align="center">
-  <a href="https://github.com/brillQ824/brillq-ledger/actions/workflows/ci.yml"><img alt="Status of the tests on Linux, macOS and Windows" src="https://img.shields.io/github/actions/workflow/status/brillQ824/brillq-ledger/ci.yml?branch=main&style=flat-square&labelColor=2A2F35&logo=github&logoColor=white&label=tests%20on%20Linux%20%C2%B7%20macOS%20%C2%B7%20Windows"></a>
-  <a href="https://github.com/brillQ824/brillq-ledger/tree/coverage"><img alt="Share of the code that the tests run" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FbrillQ824%2Fbrillq-ledger%2Fcoverage%2Fbadge.json&style=flat-square&labelColor=2A2F35"></a>
-  <a href="validation/README.md"><img alt="Status of the measurement on data made by others" src="https://img.shields.io/github/actions/workflow/status/brillQ824/brillq-ledger/validation.yml?branch=main&style=flat-square&labelColor=2A2F35&logo=github&logoColor=white&label=measured%20on%20data%20of%20others"></a>
+  <a href="https://github.com/brillQ-today/brillq-ledger/actions/workflows/ci.yml"><img alt="Status of the tests on Linux, macOS and Windows" src="https://img.shields.io/github/actions/workflow/status/brillQ-today/brillq-ledger/ci.yml?branch=main&style=flat-square&labelColor=2A2F35&logo=github&logoColor=white&label=tests%20on%20Linux%20%C2%B7%20macOS%20%C2%B7%20Windows"></a>
+  <a href="https://github.com/brillQ-today/brillq-ledger/tree/coverage"><img alt="Share of the code that the tests run" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FbrillQ-today%2Fbrillq-ledger%2Fcoverage%2Fbadge.json&style=flat-square&labelColor=2A2F35"></a>
+  <a href="validation/README.md"><img alt="Status of the measurement on data made by others" src="https://img.shields.io/github/actions/workflow/status/brillQ-today/brillq-ledger/validation.yml?branch=main&style=flat-square&labelColor=2A2F35&logo=github&logoColor=white&label=measured%20on%20data%20of%20others"></a>
   <br>
   <img alt="Python 3.10 or newer" src="https://img.shields.io/badge/python-3.10%2B-C9971C?style=flat-square&labelColor=2A2F35&logo=python&logoColor=white">
   <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-C9971C?style=flat-square&labelColor=2A2F35">
@@ -43,7 +43,7 @@
 ## 🚀 Quick start
 
 ```bash
-pip install git+https://github.com/brillQ824/brillq-ledger
+pip install git+https://github.com/brillQ-today/brillq-ledger
 brillq-ledger demo
 ```
 
@@ -103,7 +103,7 @@ brillq-ledger demo --report demo.html
 - **Workers die, and the books still agree with the bank.** No invoice is paid twice, none is called unpaid by mistake, and the daily limit holds in all 300 rounds. A table in which the worker looks first pays 18.7% twice, and one in which it claims first leaves 10.0% open for ever. The price: the tool has to raise `OutcomeUnknown` when an answer is missing, and a person then looks at the statement of the bank.
 - **What it misses.** Instalments that are all alike look like repeats: 10 of 27 that the user wanted were held back, and all 27 with the stricter key. They need an argument that tells them apart. An edit of the history is found every time, unless somebody computes the whole chain again: against that, keep a saved head. More in [validation/README.md](validation/README.md).
 
-brillQ ran the measurement; the payments of the models are the work of others, the bank and the crash test are ours. [GitHub repeats it](https://github.com/brillQ824/brillq-ledger/actions/workflows/validation.yml) after every change of the code, and so can you: `python validation/run.py --check`. If you try the library on data of your own, [tell us what came out](https://github.com/brillQ824/brillq-ledger/issues/new?template=2-measurement.yml), good or bad.
+brillQ ran the measurement; the payments of the models are the work of others, the bank and the crash test are ours. [GitHub repeats it](https://github.com/brillQ-today/brillq-ledger/actions/workflows/validation.yml) after every change of the code, and so can you: `python validation/run.py --check`. If you try the library on data of your own, [tell us what came out](https://github.com/brillQ-today/brillq-ledger/issues/new?template=2-measurement.yml), good or bad.
 
 ## 💡 In plain words
 
@@ -128,7 +128,7 @@ All of it lives in one SQLite file that several processes can share. No server, 
 ## 📦 Install
 
 ```bash
-pip install git+https://github.com/brillQ824/brillq-ledger
+pip install git+https://github.com/brillQ-today/brillq-ledger
 ```
 
 Run `brillq-ledger` without arguments for an overview and `brillq-ledger --help` for every option. Output is coloured on a terminal (set `NO_COLOR=1` to switch that off). Wrong input gets a one-line message and exit code 2, not a traceback.
@@ -255,25 +255,25 @@ Ten small tools for people who build with AI agents. Each works on its own, has 
 
 | | |
 |---|---|
-| [brillQ Playbook](https://github.com/brillQ824/brillq-playbook) | ten skills that teach coding agents to build agent systems |
-| [brillQ Probe](https://github.com/brillQ824/brillq-probe) | an MCP server seen the way an agent sees it |
-| [brillQ Schema](https://github.com/brillQ824/brillq-schema) | one JSON Schema for every model provider |
-| [brillQ Digest](https://github.com/brillQ824/brillq-digest) | tables and time series in a few hundred tokens |
-| [brillQ Patch](https://github.com/brillQ824/brillq-patch) | applies the patches models actually write |
-| [brillQ Flow](https://github.com/brillQ824/brillq-flow) | stops prompt injection at the tool call |
+| [brillQ Playbook](https://github.com/brillQ-today/brillq-playbook) | ten skills that teach coding agents to build agent systems |
+| [brillQ Probe](https://github.com/brillQ-today/brillq-probe) | an MCP server seen the way an agent sees it |
+| [brillQ Schema](https://github.com/brillQ-today/brillq-schema) | one JSON Schema for every model provider |
+| [brillQ Digest](https://github.com/brillQ-today/brillq-digest) | tables and time series in a few hundred tokens |
+| [brillQ Patch](https://github.com/brillQ-today/brillq-patch) | applies the patches models actually write |
+| [brillQ Flow](https://github.com/brillQ-today/brillq-flow) | stops prompt injection at the tool call |
 | **brillQ Ledger** | approvals, exactly-once actions and budgets |
-| [brillQ Fuse](https://github.com/brillQ824/brillq-fuse) | a circuit breaker for runs that loop or overspend |
-| [brillQ Signal](https://github.com/brillQ824/brillq-signal) | checks agent traces against the OpenTelemetry conventions |
-| [brillQ Culprit](https://github.com/brillQ824/brillq-culprit) | finds the step that broke a failed run |
+| [brillQ Fuse](https://github.com/brillQ-today/brillq-fuse) | a circuit breaker for runs that loop or overspend |
+| [brillQ Signal](https://github.com/brillQ-today/brillq-signal) | checks agent traces against the OpenTelemetry conventions |
+| [brillQ Culprit](https://github.com/brillQ-today/brillq-culprit) | finds the step that broke a failed run |
 
 ## 🤝 Quality, security and contributions
 
 | | |
 |---|---|
-| **Tests** | [run on GitHub](https://github.com/brillQ824/brillq-ledger/actions/workflows/ci.yml) after every change and every week: Linux with Python 3.10 to 3.15, Windows and macOS with Python 3.13, together with checks of types and style |
-| **The family** | [one agent that uses all ten](https://github.com/brillQ824/brillQ/tree/main/integration): after every push this library [runs together with the nine others](https://github.com/brillQ824/brillq-ledger/actions/workflows/family.yml) |
-| **Coverage** | [a public page](https://github.com/brillQ824/brillq-ledger/tree/coverage) shows for every file which lines and branches the tests run |
-| **Validation** | [validation/](validation/README.md): the library measured on data and labels made by others, with what it misses; [repeated on GitHub](https://github.com/brillQ824/brillq-ledger/actions/workflows/validation.yml) after every change of the code |
+| **Tests** | [run on GitHub](https://github.com/brillQ-today/brillq-ledger/actions/workflows/ci.yml) after every change and every week: Linux with Python 3.10 to 3.15, Windows and macOS with Python 3.13, together with checks of types and style |
+| **The family** | [one agent that uses all ten](https://github.com/brillQ-today/brillQ-today/tree/main/integration): after every push this library [runs together with the nine others](https://github.com/brillQ-today/brillq-ledger/actions/workflows/family.yml) |
+| **Coverage** | [a public page](https://github.com/brillQ-today/brillq-ledger/tree/coverage) shows for every file which lines and branches the tests run |
+| **Validation** | [validation/](validation/README.md): the library measured on data and labels made by others, with what it misses; [repeated on GitHub](https://github.com/brillQ-today/brillq-ledger/actions/workflows/validation.yml) after every change of the code |
 | **Security** | [SECURITY.md](SECURITY.md): what the library touches, its known limits, and how to report a vulnerability |
 | **Contributions** | [CONTRIBUTING.md](CONTRIBUTING.md): where to start, how to set up, and what we look for |
 | **Citation** | [CITATION.cff](CITATION.cff), also behind "Cite this repository" on GitHub |
