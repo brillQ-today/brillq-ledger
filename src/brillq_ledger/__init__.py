@@ -21,10 +21,12 @@ from .ledger import (
     InvalidState,
     KeyConflict,
     Ledger,
-    LedgerError,
+    NoEffect,
+    NotRecorded,
     OutcomeUnknown,
 )
 from .policy import ALLOW, APPROVE, DENY, Budget, Policy, Request, Rule
+from .store import LedgerError
 
 __all__ = [
     "ALLOW",
@@ -48,6 +50,8 @@ __all__ = [
     "KeyConflict",
     "Ledger",
     "LedgerError",
+    "NoEffect",
+    "NotRecorded",
     "OutcomeUnknown",
     "Policy",
     "Request",

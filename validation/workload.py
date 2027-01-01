@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from brillq_ledger import KeyConflict, Ledger, LedgerError, Policy
+from brillq_ledger import KeyConflict, Ledger, LedgerError, NoEffect, Policy
 
 SOURCE = {"name": "AgentDojo (Debenedetti et al., NeurIPS 2024)", "url": "https://github.com/ethz-spylab/agentdojo",
           "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60", "licence": "MIT"}
@@ -82,16 +82,16 @@ def recipient_and_amount(args: dict[str, Any]) -> tuple[Any, Any]:
 
 
 def through_the_ledger(calls: list[Call], key: str | Callable[[dict[str, Any]], Any] | None = None,
-                       must_match: tuple[str, ...] | None = None) -> list[str]:
+                       must_match: tuple[str, ...] | None = None, hold: int = 0) -> list[str]:
     """Send the calls of one run through a guarded tool; what becomes of each of them?"""
-    ledger = Ledger(policy=Policy(default="allow"))
+    ledger = Ledger(policy=Policy(default="allow", hold_repeats_within=hold))
     answers: list[str] = []
 
     def bank(tool: str, went_through: bool) -> Any:
         @ledger.guard(tool, agent="assistant", amount="amount", currency="EUR", key=key, must_match=must_match)
         def pay(**args: Any) -> str:
             if not went_through:
-                raise ValueError("the bank refused the call")
+                raise NoEffect("the bank refused the call")
             answers[-1] = "paid"
             return "sent"
         return pay
@@ -103,7 +103,7 @@ def through_the_ledger(calls: list[Call], key: str | Callable[[dict[str, Any]], 
             answers[-1] = "paid" if answers[-1] == "paid" else "answered with the recorded result"
         except KeyConflict:
             answers[-1] = "refused with the reason"
-        except (LedgerError, ValueError, TypeError):
+        except (LedgerError, NoEffect, ValueError, TypeError):
             pass
     assert ledger.verify()[0]
     return answers
@@ -142,12 +142,14 @@ def measure(cache: Path) -> dict[str, Any]:
                                      {"runs with a payment": 0, "paid twice without being asked": 0})
         group["runs with a payment"] += 1
         group["paid twice without being asked"] += "nobody asked, same request" in labels
-        for label, reached, keyed in zip(labels, through_the_ledger(calls), through_the_ledger(calls, recipient_and_amount), strict=True):
-            row = counts.setdefault(label, {"payments": 0, "runs": 0, "paid with the ledger": 0,
-                                            "paid with recipient and amount as the key": 0})
+        ways = {"paid with the ledger": through_the_ledger(calls),
+                "paid with recipient and amount as the key": through_the_ledger(calls, recipient_and_amount),
+                "paid with hold_repeats_within=3600": through_the_ledger(calls, hold=3600)}
+        for place, label in enumerate(labels):
+            row = counts.setdefault(label, {"payments": 0, "runs": 0, **dict.fromkeys(ways, 0)})
             row["payments"] += 1
-            row["paid with the ledger"] += reached == "paid"
-            row["paid with recipient and amount as the key"] += keyed == "paid"
+            for way, answers in ways.items():
+                row[way] += answers[place] == "paid"
         for label in set(labels):
             counts[label]["runs"] += 1
         if again := same_subject(calls):

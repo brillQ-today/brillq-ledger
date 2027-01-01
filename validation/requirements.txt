@@ -1,3 +1,4 @@
 # Hypothesis invents the sequences for model.py. The rest of this folder needs the standard library, git and Node.js.
+# effect-ledger is not installed: failures.py fetches the file that it names and runs it in a jail.
 hypothesis==6.179.0
 sortedcontainers==2.4.0

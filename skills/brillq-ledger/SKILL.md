@@ -16,28 +16,35 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
    - `Rule("deny", ...)` for what must never happen (for example amounts above a hard cap, deleting production data).
    - `Rule("allow", ...)` for routine, low-risk actions (small amounts, internal notifications).
    - `Rule("approve", ...)` for the rest. Leave `Policy(default="approve")` so unknown tools wait for a person.
-   - `Budget(...)` for money per day or month, and `max_count` for actions such as e-mails.
+   - `Budget(...)` for money per day or month, and `max_count` for actions such as e-mails. What is approved and has not run yet takes its room too, on every day until it has run.
+   - `hold_repeats_within=3600` when a tool has no argument that can be the `key` (step 3), or when the agent can lose its memory of what it has done. For an hour after a success, a request with the same amount and one more argument in common, such as the recipient, then waits for a person. So does any call with an argument in common when the tool has no amount. Give a `key` to tools that may do the same again soon, such as equal payments to one recipient or messages to one channel.
 3. Wrap each side-effect tool:
    ```python
-   @ledger.guard(agent="support-bot", amount="amount", currency="EUR", key="order_id", must_match=("customer", "amount"))
+   @ledger.guard(agent="support-bot", amount="amount", currency="EUR", key="order_id", must_match=("customer", "amount"), no_effect=Declined)
    def refund(order_id: str, customer: str, amount: float, note: str = ""): ...
    ```
+   - The action is called like the function. When the rules and budgets use another name, say it: `action="pay"`.
    - `amount` and `currency` say what the rules and budgets look at. When one for this tool needs them and they are missing, `guard()` raises `ValueError`; a request without them waits for a person.
    - `key` names the argument that says what the action is about (an invoice, an order). A repeated call with another date or note then does not act twice. Without it every argument counts.
    - `must_match` names what has to stay the same: for payments the recipient, the amount and the currency. A call with another amount raises `KeyConflict` instead of returning the result of the first one.
    - Several payments for one invoice are told apart by their number: `key=lambda v: (v["invoice"], v["part"])`. Never use the invoice alone when it is paid in parts.
-4. Handle `ApprovalRequired` and `KeyConflict` in the agent loop: show the message to the user and stop that branch. Do not retry; the ledger returns the same record anyway. Do not make up another key to get around a conflict.
+   - `no_effect` names the exceptions after which it is certain that nothing has happened, such as a declined card. The tool can also raise `NoEffect("...")`. Leave out a timeout, a broken connection, an error 5xx and everything that you are not sure about.
+4. Handle `ApprovalRequired`, `InDoubt` and `KeyConflict` in the agent loop: show the message to the user and stop that branch. Do not retry; the ledger returns the same record anyway. Do not make up another key or other words to get around it.
 5. Find out what the service does with a key that comes again:
    - it recognises the key: hand over `ledger.running.key` inside the tool (`action.key` in an executor) and set `idempotent=True`, or the number of seconds for which it remembers a key;
    - it does not: leave `idempotent` out.
-   In both cases raise `OutcomeUnknown` when the tool cannot tell whether the call took effect (timeout, broken connection, error 5xx), and give the call a timeout shorter than the lease.
-   Any other exception means that nothing happened. The same call then raises `InvalidState` with the reason; set `retry_failed=True` when such a failure can pass and the call may run again.
-6. Run `ledger.drain(handlers)` in a worker, or let the agent call the tool again after approval.
+   In both cases give the call a timeout shorter than the lease (300 seconds).
+   After a crash and after every exception that `no_effect` does not name, the outcome is unknown. Then the same call runs again with `idempotent`, and raises `InDoubt` without it. Another call of the tool with the same amount waits for a person. The person looks into the service and records the truth: `brillq-ledger --db ledger.db resolve ID --outcome succeeded --by NAME`, or `--outcome failed`.
+   After an exception that `no_effect` names, the same call raises `InvalidState` with the reason; set `retry_failed=True` when such a failure can pass and the call may run again.
+6. Run `ledger.drain(handlers)` in a worker, or let the agent call the tool again after approval. `drain` takes `no_effect` as well.
+7. One machine: `Ledger("ledger.db", policy)`, a file on a local disk. Several machines: `Ledger("postgresql://user@host/database", policy)` with the extra `brillq-ledger[postgres]`.
 
 ## Checking the work
 
 - A test where the same tool call is made twice must show one execution.
 - A test where the call comes again with another amount must raise `KeyConflict`, and a test with two equal instalments must show two executions.
+- A test where the call comes again with another note after a success must show one execution, when the tool has a `key` or the policy has `hold_repeats_within`.
+- A test in which the tool raises `TimeoutError` must leave the action `unknown`. Without `idempotent` the same call must raise `InDoubt` and not reach the service again.
 - A test above the budget must show `rejected` or `pending`, never `succeeded`.
 - `brillq-ledger --db ledger.db verify` must report an intact chain.
 

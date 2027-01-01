@@ -26,11 +26,10 @@ from .ledger import (
     InDoubt,
     KeyConflict,
     Ledger,
-    LedgerError,
-    OutcomeUnknown,
     in_words,
 )
 from .policy import Budget, Policy, Rule
+from .store import LedgerError
 
 NAME = "brillQ Ledger"
 TAGLINE = "Agents that pay, send and delete: approved, exactly once, within budget."
@@ -65,7 +64,7 @@ def run(report: str | None = None) -> int:
         def pay(supplier: str, amount: float, invoice: str) -> str:
             transfers.append((supplier, amount))
             if supplier == "umbrella":
-                raise OutcomeUnknown("the bank did not answer in time")
+                raise TimeoutError("the bank did not answer")
             return f"transfer {len(transfers)}"
 
         heading("1. The agent retries")

@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: If you use this software, please cite it as follows.
 type: software
 title: "brillQ Ledger: approval, exactly-once execution and spending limits for actions of AI agents"
-abstract: "Approval, exactly-once execution and spending limits for actions of AI agents, in one SQLite ledger with a tamper-evident history."
+abstract: "Approval, exactly-once execution and spending limits for actions of AI agents, with a tamper-evident history in SQLite or PostgreSQL."
 authors:
   - name: Bernadeta Jakubczak / Ava Bernadeta Brill
     orcid: https://orcid.org/0009-0006-8869-0967
@@ -21,3 +21,5 @@ keywords:
   - spending limits
   - audit
   - llm
+  - sqlite
+  - postgresql

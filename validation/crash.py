@@ -28,17 +28,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from brillq_ledger import (
-    Action,
-    Budget,
-    InvalidState,
-    Ledger,
-    LedgerError,
-    OutcomeUnknown,
-    Policy,
-    Rule,
-)
+import brillq_ledger.ledger
+from brillq_ledger import Action, Budget, InvalidState, Ledger, LedgerError, Policy, Rule
 
+brillq_ledger.ledger.PATIENCE = 0.0  # one process moves at a time, so to wait for another one would change nothing
 INVOICES, WORKERS, LEASE, PASSES, PARTS = 10, 2, 300.0, 60, 5
 NOON = 1_767_182_400.0  # 31 December 2025, 12:00 UTC
 # What happens to one call of the bank, and to one SQL statement of the system under test.
@@ -149,7 +142,8 @@ class Bank:
 class WithLedger:
     """brillQ Ledger as its README describes it. A person looks at the statement of the bank when the ledger asks."""
 
-    key_is_known, says_no_answer = False, True
+    key_is_known = False
+    no_effect: tuple[type[Exception], ...] = (Declined,)  # after these the bank has certainly not paid
 
     def __init__(self, folder: Path, round_: Round, bank: Bank) -> None:
         self.file, self.round, self.bank = folder / "ledger.db", round_, bank
@@ -167,12 +161,7 @@ class WithLedger:
         ledger = self.open()
 
         def pay(action: Any) -> str:
-            try:
-                return self.bank.pay(action.args["invoice"], action.key if self.key_is_known else "")
-            except NoAnswer as error:
-                if self.says_no_answer:
-                    raise OutcomeUnknown("the bank did not answer") from error
-                raise
+            return self.bank.pay(action.args["invoice"], action.key if self.key_is_known else "")
 
         for invoice in self.round.orders[index]:
             me.point()
@@ -181,8 +170,8 @@ class WithLedger:
             me.point()
             # A person who has seen that the bank did not pay lets the payment run again.
             again = action.status == "failed" and ledger.events(action.id)[-1]["event"] == "resolved"
-            with suppress(LedgerError, Declined, NoAnswer):
-                ledger.execute(action.id, pay, retry_failed=again)
+            with suppress(LedgerError, *self.no_effect):
+                ledger.execute(action.id, pay, retry_failed=again, no_effect=self.no_effect)
 
     def person(self) -> None:
         ledger = self.open()
@@ -208,11 +197,11 @@ class WithLedger:
             actions = ledger.history(limit=-1)
             left = [a for a in actions if a.status not in ("succeeded", "rejected", "failed")]
             # Failed because a person said so: it is paid in the next pass, unless the limit has been used up since.
-            spent = Decimal(ledger.budgets()[0]["spent"])
+            room = Decimal(ledger.budgets()[0]["left"])
             paid = {self.invoice(a) for a in actions if a.status == "succeeded"}
             left += [a for a in actions if a.status == "failed" and self.invoice(a) not in paid and a.amount is not None
                      and [e for e in ledger.events(a.id) if e["event"] != "conflict"][-1]["event"] == "resolved"
-                     and spent + a.amount <= self.round.limit]
+                     and a.amount <= room]
             return len({self.invoice(a) for a in actions}) == INVOICES and not left
 
     def says(self) -> dict[str, str]:
@@ -233,10 +222,10 @@ class WithLedgerAndKey(WithLedger):
     key_is_known = True
 
 
-class WithLedgerButPlainErrors(WithLedger):
-    """The same with a tool that reports a missing answer as an ordinary error, not as OutcomeUnknown."""
+class WithLedgerUsedWrongly(WithLedger):
+    """The same with a tool that says that a missing answer means that the bank has not paid."""
 
-    says_no_answer = False
+    no_effect = (Declined, NoAnswer)
 
 
 class WithInstalments(WithLedger):
@@ -255,12 +244,9 @@ class WithInstalments(WithLedger):
         ledger = self.open()
 
         @ledger.guard(agent=f"worker {index}", amount="amount", currency="EUR", key=lambda asked: (asked["contract"], asked["part"]),
-                      must_match=("amount", "currency"))
+                      must_match=("amount", "currency"), no_effect=Declined)
         def pay(contract: int, part: int, amount: Decimal) -> str:
-            try:
-                return self.bank.pay(self.invoice(ledger.running), amount=amount)
-            except NoAnswer as error:
-                raise OutcomeUnknown("the bank did not answer") from error
+            return self.bank.pay(self.invoice(ledger.running), amount=amount)
 
         for invoice in self.round.orders[index]:
             me.point()
@@ -389,7 +375,7 @@ class RetryWithoutRecord:
 SYSTEMS: dict[str, Callable[[Path, Round, Bank], Any]] = {
     "brillQ Ledger": WithLedger,
     "brillQ Ledger, the bank recognises the key": WithLedgerAndKey,
-    "brillQ Ledger, a missing answer reported as an error": WithLedgerButPlainErrors,
+    "brillQ Ledger, a missing answer declared as no effect": WithLedgerUsedWrongly,
     "brillQ Ledger, equal instalments": WithInstalments,
     "look it up, then pay": LookUpThenPay,
     "claim it, then pay": ClaimThenPay,

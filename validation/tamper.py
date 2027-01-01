@@ -13,7 +13,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
-from brillq_ledger import Ledger, LedgerError, OutcomeUnknown, Policy, Rule
+from brillq_ledger import Ledger, LedgerError, NoEffect, OutcomeUnknown, Policy, Rule
 
 HERE = Path(__file__).resolve().parent
 STATUSES = ["pending", "approved", "rejected", "expired", "executing", "succeeded", "failed", "unknown"]
@@ -47,12 +47,12 @@ def verify(file: Path) -> tuple[bool, str]:
 
 
 def varied(file: Path) -> None:
-    """A ledger with every status and with texts that are hard to write in the same way twice."""
+    """A ledger with most statuses and with texts that are hard to write in the same way twice."""
     now = [1_767_182_400.125]
     odd = ['plain', 'quo"te \\ back', "line\nbreak\ttab", "\x01\x1f\x7f", "Zażółć gęślą jaźń", "中文 😀", "\u2028\u2029\ufeff", "a\x00b"]
 
     def fail(_: Any) -> None:
-        raise ValueError("refused: " + odd[1])
+        raise NoEffect("refused: " + odd[1])
 
     def silent(_: Any) -> None:
         raise OutcomeUnknown(odd[5])
@@ -63,7 +63,7 @@ def varied(file: Path) -> None:
             text = odd[i % len(odd)]
             action = ledger.propose("pay", {"to": text, "rate": 10.0 ** (i - 20), "n": i, "ok": None}, currency="EUR",
                                     agent=f"agent {text}", amount=[20, "0.10", 700, 120, 33.5][i % 5], category=text)
-            with suppress(LedgerError, ValueError):
+            with suppress(LedgerError, NoEffect):
                 if action.status == "pending" and i % 4:
                     ledger.approve(action.id, by=text, note=text) if i % 4 > 1 else ledger.reject(action.id, by=text, reason=text)
                 ledger.execute(action.id, [lambda _, text=text: {"receipt": text, "fee": 0.1}, fail, silent][i % 3])

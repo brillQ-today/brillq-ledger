@@ -7,10 +7,10 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 
 import pytest
+from test_key_conflicts import killed
 
 from brillq_ledger import (
     APPROVED,
@@ -29,6 +29,7 @@ from brillq_ledger import (
     KeyConflict,
     Ledger,
     LedgerError,
+    NoEffect,
     OutcomeUnknown,
     Policy,
     Request,
@@ -136,17 +137,20 @@ def test_same_request_returns_the_same_record():
     assert ledger.get("invoice-17").id == keyed.id
 
 
-def test_spending_limit_per_day_resets_next_day():
+def test_what_was_spent_today_leaves_room_tomorrow_and_what_is_open_does_not():
     clock = Clock()
     ledger = Ledger(policy=payments_policy(), clock=clock)
-    assert ledger.propose("pay", {"n": 1}, amount=100, currency="EUR").status == APPROVED
+    first = ledger.propose("pay", {"n": 1}, amount=100, currency="EUR")
     assert ledger.propose("pay", {"n": 2}, amount=100, currency="EUR").status == APPROVED
     over = ledger.propose("pay", {"n": 3}, amount=100, currency="EUR")
     assert over.status == REJECTED and "budget" in over.reason
     assert ledger.propose("pay", {"n": 4}, amount=10, currency="USD").status == APPROVED
+    ledger.execute(first.id, lambda act: "paid")
+    assert [ledger.budgets()[0][name] for name in ("spent", "reserved", "left")] == ["100", "100", "50"]
     clock.now += DAY
+    assert [ledger.budgets()[0][name] for name in ("spent", "reserved", "left")] == ["0", "100", "150"]
     assert ledger.propose("pay", {"n": 5}, amount=100, currency="EUR").status == APPROVED
-    assert ledger.budgets()[0]["spent"] == "100"
+    assert ledger.propose("pay", {"n": 6}, amount=100, currency="EUR").status == REJECTED  # the one of yesterday may run today
 
 
 def test_budget_can_send_to_a_person_and_count_limits():
@@ -201,9 +205,9 @@ def test_failure_releases_budget_and_can_be_retried():
     action = ledger.propose("pay", {"to": "a"}, amount=100, currency="EUR")
 
     def broken(act):
-        raise ConnectionError("bank down")
+        raise NoEffect("the bank is closed")
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(NoEffect):
         ledger.execute(action.id, broken)
     failed = ledger.get(action.id)
     assert failed.status == FAILED and failed.budget_state == "released"
@@ -217,24 +221,21 @@ def test_crash_during_execution_needs_a_person_unless_idempotent():
     clock = Clock()
     ledger = Ledger(policy=payments_policy(), clock=clock, lease=60)
     action = ledger.propose("pay", {"to": "a"}, amount=10, currency="EUR")
-
-    def crash(act):
-        raise KeyboardInterrupt  # the process dies while the payment is in flight
-
-    with pytest.raises(KeyboardInterrupt):
-        ledger.execute(action.id, crash)
-    with pytest.raises(InDoubt):
+    with killed(ledger):
+        ledger.execute(action.id, lambda a: "never")
+    with pytest.raises(InDoubt, match="is being executed right now"):
         ledger.execute(action.id, lambda a: "again")
-    clock.now += 120
+    assert ledger.recover() == []
+    clock.now += 60
     assert [a.id for a in ledger.recover()] == [action.id]
-    with pytest.raises(InDoubt):
+    with pytest.raises(InDoubt, match="may or may not have taken effect"):
         ledger.execute(action.id, lambda a: "again")
     resolved = ledger.resolve(action.id, "succeeded", by="anna", result={"checked": "bank statement"})
     assert resolved.status == SUCCEEDED and resolved.budget_state == "spent"
 
     safe = ledger.propose("pay", {"to": "b"}, amount=10, currency="EUR", idempotent=True)
-    with pytest.raises(KeyboardInterrupt):
-        ledger.execute(safe.id, crash)
+    with killed(ledger):
+        ledger.execute(safe.id, lambda a: "never")
     clock.now += 120
     ledger.recover()
     assert ledger.execute(safe.id, lambda a: f"sent with key {a.key[:6]}").startswith("sent with key")
@@ -316,6 +317,7 @@ def test_two_processes_share_one_file(tmp_path):
     assert b.policy.rules[0].action == "*"
 
 
+@pytest.mark.sqlite
 def test_history_is_tamper_evident(tmp_path):
     path = tmp_path / "ledger.db"
     ledger = Ledger(path, payments_policy())
@@ -357,7 +359,7 @@ def test_cli(tmp_path, capsys):
     assert big.id in capsys.readouterr().out
     assert main(["--db", db, "approve", big.id, "--by", "anna"]) == 0
     assert main(["--db", db, "budgets"]) == 0
-    assert "380 of 500 EUR" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines()[-1] == "500 EUR per month for pay: 0 spent, 380 reserved, 120 left of 500 EUR this month (UTC)"
     assert main(["--db", db, "show", small.id]) == 0
     assert main(["--db", db, "verify"]) == 0
     assert "chain intact" in capsys.readouterr().out
@@ -409,15 +411,11 @@ def test_run_after_the_lease_leaves_the_action_unknown():
     clock = Clock()
     ledger = Ledger(policy=open_policy(), clock=clock)
     action = ledger.propose("pay", amount=5, currency="EUR")
-
-    def crash(act):
-        raise KeyboardInterrupt
-
-    with pytest.raises(KeyboardInterrupt):
-        ledger.execute(action.id, crash)
+    with killed(ledger):
+        ledger.execute(action.id, lambda act: "never")
     clock.now += 1000
-    with pytest.raises(InDoubt, match="may already have taken effect"):
-        ledger.execute(action.id, crash)
+    with pytest.raises(InDoubt, match=r"may or may not have taken effect \(execution was interrupted\)"):
+        ledger.execute(action.id, lambda act: "again")
     assert ledger.get(action.id).status == UNKNOWN
     assert ledger.events(action.id)[-1]["event"] == "interrupted"
     assert ledger.resolve(action.id, FAILED, by="anna").budget_state == "released"
@@ -427,7 +425,8 @@ def test_run_after_the_lease_leaves_the_action_unknown():
         ledger.resolve(action.id, "maybe", by="anna")
 
 
-def test_late_failure_does_not_undo_a_success():
+@pytest.mark.parametrize(("error", "event"), [(ConnectionError("no answer"), "late_outcome_unknown"), (NoEffect("closed"), "late_failed")])
+def test_late_failure_does_not_undo_a_success(error, event):
     clock = Clock()
     ledger = Ledger(policy=open_policy(), clock=clock)
     action = ledger.propose("pay", amount=5, currency="EUR", idempotent=True)
@@ -435,13 +434,12 @@ def test_late_failure_does_not_undo_a_success():
     def slow(act):
         clock.now += 1000
         assert ledger.execute(action.id, lambda second: "paid") == "paid"
-        raise ConnectionError("no answer")
+        raise error
 
-    with pytest.raises(ConnectionError):
-        ledger.execute(action.id, slow)
+    assert ledger.execute(action.id, slow) == "paid"  # the recorded result: the caller hears that it has been done
     after = ledger.get(action.id)
     assert (after.status, after.result, after.budget_state) == (SUCCEEDED, "paid", "spent")
-    assert ledger.events(action.id)[-1]["event"] == "late_failed"
+    assert ledger.events(action.id)[-1]["event"] == event
     assert ledger.verify()[0]
 
 
@@ -469,12 +467,12 @@ def test_failed_repeat_of_an_unknown_run_stays_unknown():
         raise OutcomeUnknown("no answer")
 
     def refused(act):
-        raise ConnectionError("refused")
+        raise ConnectionRefusedError("closed")
 
     with pytest.raises(InDoubt):
         ledger.execute(action.id, timeout)
-    with pytest.raises(ConnectionError):
-        ledger.execute(action.id, refused)
+    with pytest.raises(InDoubt, match="an earlier run may have taken effect"):
+        ledger.execute(action.id, refused, no_effect=ConnectionRefusedError)
     after = ledger.get(action.id)
     assert (after.status, after.budget_state) == (UNKNOWN, "reserved")
     assert ledger.execute(action.id, lambda act: "paid") == "paid"
@@ -495,7 +493,7 @@ def test_limit_holds_for_other_spellings_of_the_currency_and_for_none():
     assert ledger.propose("pay", {"n": 3}, amount=600).status == APPROVED
     assert ledger.propose("pay", {"n": 4}, amount=600, currency="EUR").status == REJECTED
     assert ledger.propose("pay", {"n": 5}, amount=600, currency="USD").status == APPROVED
-    assert ledger.budgets()[0]["spent"] == "600"
+    assert ledger.budgets()[0]["reserved"] == "600"
     counted = Ledger(policy=Policy(rules=[Rule("allow")], budgets=[Budget(max_count=1, currency="EUR")]))
     assert [counted.propose("pay", {"n": n}, amount=1, currency=c).status
             for n, c in enumerate(["USD", "EUR", "EUR"])] == [APPROVED, APPROVED, REJECTED]
@@ -508,24 +506,7 @@ def test_limit_does_not_depend_on_the_decimal_precision_of_the_program():
         assert ledger.propose("pay", {"n": 1}, amount="999.90", currency="EUR").status == APPROVED
         assert ledger.propose("pay", {"n": 2}, amount="0.11", currency="EUR").status == REJECTED
         assert ledger.propose("pay", {"n": 3}, amount="0.10", currency="EUR").status == APPROVED
-    assert ledger.budgets()[0]["spent"] == "1000.00"
-
-
-@pytest.mark.parametrize("period, inside, outside", [
-    ("day", "2026-03-29T00:00:00", "2026-03-28T23:59:59.900"),
-    ("week", "2026-12-28T00:00:00", "2026-12-27T23:59:59.900"),
-    ("month", "2028-02-01T00:00:00", "2028-01-31T23:59:59.900"),
-])
-def test_periods_begin_at_midnight_utc(period, inside, outside):
-    def at(text):
-        return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()
-
-    clock = Clock(at(outside))
-    ledger = Ledger(policy=open_policy(period=period), clock=clock)
-    assert ledger.propose("pay", {"n": 1}, amount=1000, currency="EUR").status == APPROVED
-    assert ledger.propose("pay", {"n": 2}, amount=1, currency="EUR").status == REJECTED
-    clock.now = at(inside)
-    assert ledger.propose("pay", {"n": 3}, amount=1000, currency="EUR").status == APPROVED
+    assert ledger.budgets()[0]["reserved"] == "1000.00" and ledger.budgets()[0]["left"] == "0.00"
 
 
 def test_equal_numbers_are_one_request_and_another_amount_is_another():
@@ -604,11 +585,11 @@ def test_a_request_that_came_to_nothing_may_be_made_again_in_other_words():
     def pay(invoice, account, amount):
         tried.append(account)
         if account != "acme":
-            raise ValueError(f"no account {account}")
+            raise NoEffect(f"no account {account}")
         return "paid"
 
     for account in ("acne", "acmee"):
-        with pytest.raises(ValueError, match=f"no account {account}"):
+        with pytest.raises(NoEffect, match=f"no account {account}"):
             pay("INV-1", account, 40)
     for account in ("acne", "acmee", "acne"):  # the same call is not tried again
         with pytest.raises(InvalidState, match=f"no account {account}"):
@@ -643,13 +624,13 @@ def test_one_invoice_asked_for_by_many_at_once_is_paid_once(tmp_path):
         @ledger.guard(key="invoice")
         def pay(invoice, account):
             if account == "wrong":
-                raise ValueError("no such account")
+                raise NoEffect("no such account")
             paid.append(account)
             time.sleep(0.05)
             return account
         return pay
 
-    with Ledger(path, open_policy()) as first, pytest.raises(ValueError):
+    with Ledger(path, open_policy()) as first, pytest.raises(NoEffect):
         tool(first)("INV-1", "wrong")
     barrier = threading.Barrier(4)
 
@@ -747,8 +728,8 @@ def test_error_without_text_is_recorded():
     ledger = Ledger(policy=open_policy())
     action = ledger.propose("pay")
     with pytest.raises(Silent):
-        ledger.execute(action.id, fail)
-    assert ledger.get(action.id).error == "Silent: no message"
+        ledger.execute(action.id, fail, no_effect=Silent)
+    assert (ledger.get(action.id).status, ledger.get(action.id).error) == (FAILED, "Silent: no message")
 
 
 def test_run_and_drain_report_what_did_not_run():
@@ -761,10 +742,10 @@ def test_run_and_drain_report_what_did_not_run():
     ledger.propose("search_web", {"q": 1})
 
     def fail(act):
-        raise ConnectionError("down")
+        raise ConnectionRefusedError("down")
 
-    [(action, error)] = ledger.drain({"pay": fail})
-    assert action.id == first.id and isinstance(error, ConnectionError)
+    [(action, error)] = ledger.drain({"pay": fail}, no_effect=ConnectionRefusedError)
+    assert action.id == first.id and action.status == FAILED and isinstance(error, ConnectionRefusedError)
     ledger.propose("pay", {"n": 2}, amount=100, currency="EUR")
     ledger.propose("pay", {"n": 3}, amount=100, currency="EUR")
     with pytest.raises(BudgetExceeded):
@@ -775,6 +756,7 @@ def test_run_and_drain_report_what_did_not_run():
         ledger.execute(waiting.id, lambda act: "x")
 
 
+@pytest.mark.sqlite
 @pytest.mark.parametrize("sql", [
     "UPDATE actions SET amount = '1' WHERE rowid = 1",
     "UPDATE actions SET args = '{}' WHERE rowid = 3",
@@ -808,6 +790,7 @@ def test_every_direct_edit_is_found(tmp_path, sql):
     assert main(["--db", str(path), "verify"]) == 3
 
 
+@pytest.mark.sqlite
 def test_a_text_and_its_bytes_are_not_the_same(tmp_path):
     path = tmp_path / "ledger.db"
     with Ledger(path, open_policy()) as ledger:
@@ -818,6 +801,7 @@ def test_a_text_and_its_bytes_are_not_the_same(tmp_path):
         assert not ledger.verify()[0]
 
 
+@pytest.mark.sqlite
 @pytest.mark.parametrize("sql", ["UPDATE sqlite_sequence SET seq = 1", "UPDATE sqlite_sequence SET seq = 'x'",
                                  "DELETE FROM sqlite_sequence"])
 def test_a_changed_counter_is_found(tmp_path, sql):
@@ -830,13 +814,14 @@ def test_a_changed_counter_is_found(tmp_path, sql):
         assert ledger.verify() == (False, "the counter of events was changed")
 
 
+@pytest.mark.sqlite
 def test_verify_answers_when_the_file_is_damaged(tmp_path, capsys):
     path = tmp_path / "ledger.db"
     with Ledger(path, open_policy()) as ledger:
         for n in range(200):
             ledger.propose("note", {"n": n, "text": "x" * 200})
-        size = ledger._conn.execute("PRAGMA page_size").fetchone()[0]
-        page = ledger._conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'events'").fetchone()[0]
+        size = ledger._store._conn.execute("PRAGMA page_size").fetchone()[0]
+        page = ledger._store._conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'events'").fetchone()[0]
     with path.open("r+b") as file:
         file.seek((page - 1) * size)
         file.write(b"\xff" * size)
@@ -847,6 +832,7 @@ def test_verify_answers_when_the_file_is_damaged(tmp_path, capsys):
     assert "TAMPERED: the file is damaged" in capsys.readouterr().out
 
 
+@pytest.mark.sqlite
 def test_a_damaged_policy_is_named(tmp_path, capsys):
     path = tmp_path / "ledger.db"
     Ledger(path, open_policy()).close()
@@ -886,6 +872,9 @@ def test_conditions_are_stored_as_a_decision_by_a_person(tmp_path):
     ({"budgets": [{"limit": 1, "on_exceed": "ask"}]}, "on_exceed must be"),
     ({"rules": [{"decision": "maybe"}]}, "decision must be"),
     ({"default": "ask"}, "default must be"),
+    *(({name: value}, f"{name} must be a number of seconds, got {value!r}")
+      for name in ("approval_ttl", "hold_repeats_within") for value in (-1, "1h", True, float("nan"), float("inf"))),
+    ({"hold_repeats_within": None}, "hold_repeats_within must be a number of seconds, got None"),
 ])
 def test_mistakes_in_a_policy_are_reported(data, message):
     with pytest.raises(ValueError, match=message):
@@ -924,9 +913,9 @@ def _append(log, number):
         handle.write(f"{number}\n")
 
 
-def test_processes_started_together_pay_each_invoice_once_within_the_limit(tmp_path):
+def test_processes_started_together_pay_each_invoice_once_within_the_limit(place, tmp_path):
     context = multiprocessing.get_context("spawn")
-    path, log = str(tmp_path / "ledger.db"), str(tmp_path / "log.txt")
+    path, log = place, str(tmp_path / "log.txt")
     start, results = context.Event(), context.Queue()
     workers = [context.Process(target=_worker, args=(path, log, start, results)) for _ in range(4)]
     for worker in workers:
@@ -949,8 +938,8 @@ def _die_while_paying(path, log):
     Ledger(path, open_policy(), lease=0.05).run("pay", {"n": 1}, pay, amount=5, currency="EUR")
 
 
-def test_process_that_dies_while_paying_leaves_a_question_for_a_person(tmp_path):
-    path, log = str(tmp_path / "ledger.db"), str(tmp_path / "log.txt")
+def test_process_that_dies_while_paying_leaves_a_question_for_a_person(place, tmp_path):
+    path, log = place, str(tmp_path / "log.txt")
     worker = multiprocessing.get_context("spawn").Process(target=_die_while_paying, args=(path, log))
     worker.start()
     worker.join()
@@ -964,6 +953,7 @@ def test_process_that_dies_while_paying_leaves_a_question_for_a_person(tmp_path)
     assert (tmp_path / "log.txt").read_text(encoding="utf-8") == "sent\n"
 
 
+@pytest.mark.sqlite
 def test_opening_waits_while_another_process_holds_the_file(tmp_path):
     path = tmp_path / "ledger.db"
     raw = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -1005,6 +995,7 @@ def test_ledger_is_usable_after_a_failed_transaction():
     assert ledger.propose("x", {"a": 1}).status == APPROVED
 
 
+@pytest.mark.sqlite
 def test_cli_does_not_create_or_approve_a_missing_file(tmp_path, capsys):
     missing = tmp_path / "typo.db"
     assert main(["--db", str(missing), "verify"]) == 2

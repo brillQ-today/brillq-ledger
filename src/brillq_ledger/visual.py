@@ -9,11 +9,11 @@ from typing import Any
 
 from ._stage import Stage, cell, grid, page, section, text_width
 from .ledger import Action, Ledger, asked_in, more_about
+from .policy import PERIODS
 
 _STAMP = {"succeeded": ("done once", "green"), "pending": ("waits for you", "goldtext"), "approved": ("approved", "goldtext"),
           "rejected": ("refused", "red"), "denied": ("refused", "red"), "failed": ("failed", "red"), "unknown": ("outcome unknown", "red"),
           "executing": ("running", "goldtext"), "expired": ("expired", "soft")}
-_PERIOD = {"day": "today", "week": "this week", "month": "this month", "total": "in total"}
 _CALM = {"succeeded", "approved", "pending", "executing"}
 
 
@@ -100,18 +100,21 @@ def draw(ledger: Ledger) -> Stage:
         stage.note(60, top + 60, "nothing has happened yet", 30, at=0.6)
     y = top + 172 * rows + 6
     for budget in budgets:
-        spent, limit = Decimal(budget["spent"]), Decimal(budget["limit"])
-        share = float(spent / limit) if limit else 1.0
-        stage.text(60, y + 4, f"{spent:,} of {limit:,} {budget['currency'] or ''} {_PERIOD.get(budget['period'], budget['period'])}", 17, at=1.4)
+        spent, reserved, limit = (Decimal(budget[name]) for name in ("spent", "reserved", "limit"))
+        shares = [float(part / limit) if limit else 1.0 for part in (spent, spent + reserved)]
+        stage.text(60, y - 5 if reserved else y + 4, f"{spent:,} of {limit:,} {budget['currency'] or ''} {PERIODS[budget['period']]}", 17, at=1.4, limit=360)
+        if reserved:
+            stage.text(60, y + 15, f"{reserved:,} more reserved", 14, colour="goldtext", at=1.4, limit=360)
         stage.box(430, y - 14, 710, 24, "ink", "card", at=1.4)
-        if share > 0:
-            stage.area([(432, y - 12), (432 + 706 * min(1.0, share), y - 12), (432 + 706 * min(1.0, share), y + 8), (432, y + 8)],
-                       "gold" if share <= 1 else "red", 1.9)
+        edges = [432.0, *(432 + 706 * min(1.0, share) for share in shares)]
+        for start, end, colour in zip(edges, edges[1:], ("gold", "mark")):
+            if end > start:
+                stage.area([(start, y - 12), (end, y - 12), (end, y + 8), (start, y + 8)], colour if shares[1] <= 1 else "red", 1.9)
         stage.line((1140, y - 26), (1140, y + 22), "red", 3.4, 2.1)
-        if share < 0.8:
+        if shares[1] < 0.8:
             stage.note(1130, y + 38, "never past this line", 23, "red", 2.4, -1, "end")
         else:
-            stage.note(1130, y - 24, f"{limit - spent:,} left, and it stops here", 23, "red", 2.4, -1, "end")
+            stage.note(1130, y - 24, f"{Decimal(budget['left']):,} left, and it stops here", 23, "red", 2.4, -1, "end")
         y += 74
     return stage
 
@@ -145,8 +148,10 @@ def report(ledger: Ledger) -> str:
     spending: list[dict[str, Any]] = ledger.budgets()
     sections = [section("Actions, latest first", grid(["Id", "Agent", "Action", "Arguments", "Amount", "Status", "Decided by", "Reason"], rows))]
     if spending:
-        sections.append(section("Budgets", grid(["Budget", "Period", "Spent", "Limit", "Actions"], [
-            [cell(b["budget"]), cell(b["period"]), cell(b["spent"]), cell(b["limit"] or "none"),
-             cell(b["count"] if not b["max_count"] else f"{b['count']} of {b['max_count']}")] for b in spending])))
+        sections.append(section("Budgets", grid(["Budget", "Period", "Limit", "Spent", "Reserved", "Left", "Actions"], [
+            [cell(b["budget"]), cell(b["period"] if b["period"] == "total" else f"{b['period']}, {b['timezone']}"), cell(b["limit"] or "none"),
+             cell(b["spent"]), cell(b["reserved"]), cell(b["left"] or "no limit"),
+             cell(f"{b['count']} done, {b['reserved_count']} open" + (f", {b['left_count']} left of {b['max_count']}" if b["max_count"] is not None else ""))]
+            for b in spending])))
     sections.append(section("History", f"<p>{cell(message, 'good' if intact else 'bad')}</p>" + grid(["Event", "What", "Action", "Who", "Hash", ""], history)))
     return page(draw(ledger), facts, sections, "brillq-ledger")

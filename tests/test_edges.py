@@ -2,12 +2,11 @@
 and pictures of long or bare histories."""
 
 import sqlite3
-import threading
 
 import pytest
 from test_report import check
 
-from brillq_ledger import ActionRejected, Budget, Ledger, LedgerError, Policy, Rule, visual
+from brillq_ledger import ActionRejected, Budget, Ledger, LedgerError, Policy, Rule, store, visual
 
 
 class Busy:
@@ -23,34 +22,32 @@ class Busy:
 
 
 def opening(connection):
-    ledger = Ledger.__new__(Ledger)
-    ledger._conn = connection
-    ledger._enable_wal()
+    store._enable_wal(connection)
     return connection.asked
 
 
+@pytest.mark.sqlite
 def test_opening_waits_while_another_process_holds_the_database(monkeypatch):
     assert opening(Busy(3)) == 4
     with pytest.raises(sqlite3.OperationalError, match="disk"):
         opening(Busy(1, "disk I/O error"))
-    from brillq_ledger import ledger as module
-
     moments = iter([0.0, 10.0, 29.0, 31.0])
-    monkeypatch.setattr(module.time, "monotonic", lambda: next(moments))
-    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(store.time, "monotonic", lambda: next(moments))
+    monkeypatch.setattr(store.time, "sleep", lambda seconds: None)
     with pytest.raises(sqlite3.OperationalError, match="locked"):  # after half a minute it gives up
         opening(Busy(10**6))
 
 
-def test_a_file_that_another_program_holds_is_not_called_damaged(tmp_path):
+@pytest.mark.sqlite
+def test_a_file_that_another_program_holds_is_not_called_damaged(tmp_path, monkeypatch):
     path = tmp_path / "ledger.db"
     with Ledger(path) as ledger:
         ledger.propose("note", {})
     other = sqlite3.connect(path)
     other.execute("PRAGMA journal_mode=DELETE")  # as a copying program or a repair tool would leave it
-    ledger = Ledger.__new__(Ledger)
-    ledger._lock, ledger._conn = threading.RLock(), sqlite3.connect(path, timeout=0, isolation_level=None)
-    ledger._conn.row_factory = sqlite3.Row
+    monkeypatch.setattr(store, "_enable_wal", lambda conn: None)
+    ledger = Ledger(path)
+    ledger._store._conn.execute("PRAGMA busy_timeout=0")
     assert ledger.verify()[0]
     other.execute("BEGIN EXCLUSIVE")
     with pytest.raises(sqlite3.OperationalError, match="locked"):  # busy, not damaged
@@ -61,7 +58,7 @@ def test_a_file_that_another_program_holds_is_not_called_damaged(tmp_path):
 
 def test_an_error_keeps_its_name_when_the_transaction_is_already_over(tmp_path):
     with Ledger(tmp_path / "ledger.db") as ledger:
-        with pytest.raises(LookupError, match="the real reason"), ledger._tx() as db:
+        with pytest.raises(LookupError, match="the real reason"), ledger._tx() as (db, _):
             db.execute("ROLLBACK")  # what SQLite does by itself when the disk is full
             raise LookupError("the real reason")
         assert ledger.propose("note", {}).status == "pending" and ledger.verify()[0]  # and it still works
@@ -93,6 +90,7 @@ def both(path):
     return stage.svg("light"), html
 
 
+@pytest.mark.sqlite
 def test_a_change_far_back_in_a_long_history_is_still_shown(tmp_path):
     path = tmp_path / "ledger.db"
     with Ledger(path, Policy(rules=[Rule("allow")])) as ledger:

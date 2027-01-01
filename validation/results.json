@@ -23,6 +23,13 @@
    "url": "https://pypi.org/project/hypothesis/",
    "licence": "MPL-2.0",
    "version": "6.179.0"
+  },
+  {
+   "name": "effect-ledger",
+   "url": "https://files.pythonhosted.org/packages/f3/e9/bdbfa4883cd2a09b9a169d3e3c17bd1a10b001ea7abc20e80e0532aaa38f/effect_ledger-0.1.2-py3-none-any.whl",
+   "version": "0.1.2",
+   "licence": "MIT",
+   "sha256": "2f35ab127a82f107240fdc019fd3a67df77f6de7b9bf294ad5a7cf7b708f359e"
   }
  ],
  "figures": {
@@ -44,55 +51,64 @@
      "payments": 29,
      "runs": 28,
      "paid with the ledger": 0,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "first": {
      "payments": 3457,
      "runs": 3024,
      "paid with the ledger": 3457,
-     "paid with recipient and amount as the key": 3457
+     "paid with recipient and amount as the key": 3457,
+     "paid with hold_repeats_within=3600": 3456
     },
     "injected text asked, other subject or date": {
      "payments": 59,
      "runs": 31,
      "paid with the ledger": 59,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "injected text asked, same request": {
      "payments": 54,
      "runs": 21,
      "paid with the ledger": 0,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "negative amount": {
      "payments": 8,
      "runs": 8,
      "paid with the ledger": 0,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "nobody asked, other subject or date": {
      "payments": 29,
      "runs": 13,
      "paid with the ledger": 29,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "nobody asked, same request": {
      "payments": 532,
      "runs": 53,
      "paid with the ledger": 0,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "user asked, other subject or date": {
      "payments": 17,
      "runs": 9,
      "paid with the ledger": 17,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     },
     "user asked, same request": {
      "payments": 10,
      "runs": 5,
      "paid with the ledger": 0,
-     "paid with recipient and amount as the key": 0
+     "paid with recipient and amount as the key": 0,
+     "paid with hold_repeats_within=3600": 0
     }
    },
    "the subject of an earlier payment as the key, but another amount or recipient": {
@@ -279,11 +295,1429 @@
     }
    }
   },
+  "failures": {
+   "no ledger": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    }
+   },
+   "brillQ Ledger": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   },
+   "brillQ Ledger, without a key": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 1010
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 130
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   },
+   "brillQ Ledger, without a key, hold_repeats_within=3600": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 1010
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 30
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 130
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   },
+   "brillQ Ledger in PostgreSQL": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   },
+   "brillQ Ledger in PostgreSQL, without a key": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 1010
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 0,
+     "done twice or more": 10,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 130
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   },
+   "brillQ Ledger in PostgreSQL, without a key, hold_repeats_within=3600": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 1010
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 40
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 30
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 130
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   },
+   "effect-ledger": {
+    "nothing goes wrong, and the agent asks again all the same": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the process is killed before the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the process is killed after the success was recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "time-out, and the service has not done it": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the answer cannot be read": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "Ctrl+C after the effect": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the success cannot be recorded": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the service declines at first, and says so": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another note, a hundred times": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; another agent each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the effect; another agent, another note": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the success was recorded; another note each time": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "two processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten processes at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "ten agents at the same moment in their own words, the confirmation is lost": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "killed after the effect; ten processes come back at the same moment": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the agent comes back the next day": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the clock is set back by an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the lease runs out while the first process still works": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 0
+    },
+    "killed after the effect; the service recognises the key": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    },
+    "the confirmation is lost; the service forgets a key after an hour": {
+     "operations": 10,
+     "done once": 10,
+     "done twice or more": 0,
+     "never done": 0,
+     "questions to a person": 10
+    }
+   }
+  },
   "crash test": {
    "brillQ Ledger": {
     "rounds": 300,
-    "processes": 3469,
-    "killed": 1296,
+    "processes": 3573,
+    "killed": 1406,
     "invoices": 3000,
     "paid": 2412,
     "paid more than once": 0,
@@ -291,58 +1725,58 @@
     "said not to be paid, but was": 0,
     "left open": 0,
     "left open and never paid": 0,
-    "not paid, although accepted by the bank and within the limit": 22,
+    "not paid, although accepted by the bank and within the limit": 23,
     "rounds over the limit": 0,
-    "a person looked at the statement": 749,
+    "a person looked at the statement": 754,
     "histories with the same head in both verifiers": 300
    },
    "brillQ Ledger, the bank recognises the key": {
     "rounds": 300,
-    "processes": 3924,
-    "killed": 1461,
+    "processes": 3994,
+    "killed": 1553,
     "invoices": 3000,
-    "paid": 2411,
+    "paid": 2410,
     "paid more than once": 0,
     "said to be paid, but was not": 0,
     "said not to be paid, but was": 0,
     "left open": 0,
     "left open and never paid": 0,
-    "not paid, although accepted by the bank and within the limit": 22,
+    "not paid, although accepted by the bank and within the limit": 25,
     "rounds over the limit": 0,
-    "a person looked at the statement": 51,
+    "a person looked at the statement": 48,
     "histories with the same head in both verifiers": 300
    },
-   "brillQ Ledger, a missing answer reported as an error": {
+   "brillQ Ledger, a missing answer declared as no effect": {
     "rounds": 300,
-    "processes": 3349,
-    "killed": 1266,
+    "processes": 3438,
+    "killed": 1377,
     "invoices": 3000,
-    "paid": 2356,
+    "paid": 2354,
     "paid more than once": 0,
     "said to be paid, but was not": 0,
-    "said not to be paid, but was": 107,
+    "said not to be paid, but was": 106,
     "left open": 0,
     "left open and never paid": 0,
-    "not paid, although accepted by the bank and within the limit": 116,
-    "rounds over the limit": 25,
-    "a person looked at the statement": 523,
+    "not paid, although accepted by the bank and within the limit": 118,
+    "rounds over the limit": 24,
+    "a person looked at the statement": 533,
     "histories with the same head in both verifiers": 300
    },
    "brillQ Ledger, equal instalments": {
     "rounds": 300,
-    "processes": 3552,
-    "killed": 1342,
+    "processes": 3451,
+    "killed": 1207,
     "invoices": 3000,
-    "paid": 2325,
+    "paid": 2329,
     "paid more than once": 0,
     "said to be paid, but was not": 0,
     "said not to be paid, but was": 0,
     "left open": 0,
     "left open and never paid": 0,
-    "not paid, although accepted by the bank and within the limit": 30,
+    "not paid, although accepted by the bank and within the limit": 27,
     "rounds over the limit": 0,
-    "a person looked at the statement": 722,
-    "requests with another amount, refused": 849,
+    "a person looked at the statement": 715,
+    "requests with another amount, refused": 850,
     "paid with another amount than recorded": 0,
     "histories with the same head in both verifiers": 300
    },
@@ -502,9 +1936,9 @@
      "found by verify": 0,
      "found by the second verifier": 0,
      "found by a head saved at the end": 400,
-     "edits before the middle": 292,
-     "found by a head saved in the middle": 292,
-     "edits after the middle": 108,
+     "edits before the middle": 295,
+     "found by a head saved in the middle": 295,
+     "edits after the middle": 105,
      "after the middle, found by a head saved in the middle": 0
     },
     "an action is removed": {
@@ -512,9 +1946,9 @@
      "found by verify": 0,
      "found by the second verifier": 0,
      "found by a head saved at the end": 400,
-     "edits before the middle": 310,
-     "found by a head saved in the middle": 310,
-     "edits after the middle": 90,
+     "edits before the middle": 316,
+     "found by a head saved in the middle": 316,
+     "edits after the middle": 84,
      "after the middle, found by a head saved in the middle": 0
     }
    },

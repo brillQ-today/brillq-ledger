@@ -39,6 +39,7 @@ def test_actions_budgets_and_the_chain(path):
     assert "waits for you" in picture and html.count("<tr>") > 13
 
 
+@pytest.mark.sqlite
 def test_a_changed_event_is_circled(path):
     fill(path, 4)
     with sqlite3.connect(path) as raw:
@@ -48,10 +49,21 @@ def test_a_changed_event_is_circled(path):
     assert "The history was altered" in picture
 
 
-def test_an_empty_ledger_and_hostile_names(path, tmp_path):
+def test_what_is_reserved_is_told_from_what_is_spent(path):
+    with Ledger(path, Policy([Rule("allow")], [Budget(1000, currency="EUR", period="total"), Budget(50, max_count=7, period="month", timezone="Europe/Warsaw")])) as ledger:
+        ledger.run("pay", {"invoice": 1}, lambda act: "paid", amount=40, currency="EUR")
+        ledger.propose("pay", {"invoice": 2}, amount=10, currency="EUR")
+    picture, html = both(path)
+    assert ">40 of 1,000 EUR in total</text>" in picture and ">10 more reserved</text>" in picture and ">0 left, and it stops here</text>" in picture
+    assert all(f"<th>{name}</th>" in html for name in ("Period", "Limit", "Spent", "Reserved", "Left"))
+    assert "month, Europe/Warsaw" in html and "1 done, 1 open, 5 left of 7" in html and "950" in html
+
+
+def test_an_empty_ledger_and_hostile_names(path, tmp_path, kept_in):
     Ledger(path, POLICY).close()
     both(path)
-    fill(str(tmp_path / "b.db"), 3, EVIL.replace("\ud800", ""))
+    evil = EVIL.replace("\ud800", "")
+    fill(str(tmp_path / "b.db"), 3, evil if kept_in is str else evil.replace("\0", ""))  # PostgreSQL stores no such text
     both(str(tmp_path / "b.db"))
 
 

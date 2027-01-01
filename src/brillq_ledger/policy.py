@@ -6,14 +6,16 @@ import fnmatch
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo
 
 ALLOW = "allow"
 APPROVE = "approve"
 DENY = "deny"
 DECISIONS = (ALLOW, APPROVE, DENY)
+PERIODS = {"day": "today", "week": "this week", "month": "this month", "total": "in total"}
 Amount = Decimal | int | float | str
 
 
@@ -27,6 +29,21 @@ def to_decimal(value: Amount | None) -> Decimal | None:
     if not number.is_finite():
         raise ValueError(f"an amount in the policy must be a number, got {value!r}")
     return number
+
+
+def _zone(name: str) -> tzinfo:
+    if name == "UTC":  # known everywhere, also where no data on time zones are installed
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except (LookupError, ValueError, OSError):
+        raise ValueError(f"unknown time zone {name!r}; it is a name such as Europe/Warsaw, and Windows needs the package tzdata for it") from None
+
+
+def _seconds(name: str, value: float) -> None:
+    """A time that is none is an error at once, and not in the middle of a decision."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < float("inf"):
+        raise ValueError(f"{name} must be a number of seconds, got {value!r}")
 
 
 def _currency(value: str | None) -> str | None:
@@ -102,7 +119,8 @@ class Rule:
 class Budget:
     """A spending limit, a count limit, or both, for a period.
 
-    ``period`` is ``"day"``, ``"week"``, ``"month"`` or ``"total"``, counted in UTC.
+    ``period`` is ``"day"``, ``"week"`` (from Monday), ``"month"`` or ``"total"``. It begins at midnight in ``timezone``,
+    a name such as ``"Europe/Warsaw"``. What runs in a period and what may still run in it never exceed the limit together.
     ``on_exceed`` is ``"deny"`` or ``"approve"`` (a person may still allow it).
     With a ``currency`` only actions in that currency count, and those that name
     no currency, so that a forgotten currency does not lift the limit.
@@ -117,12 +135,14 @@ class Budget:
     category: str | None = None
     on_exceed: str = DENY
     name: str = ""
+    timezone: str = "UTC"
 
     def __post_init__(self) -> None:
         self.limit = to_decimal(self.limit)
+        _zone(self.timezone)
         if self.limit is None and self.max_count is None:
             raise ValueError("a budget needs a limit, a max_count or both")
-        if self.period not in ("day", "week", "month", "total"):
+        if self.period not in PERIODS:
             raise ValueError("period must be day, week, month or total")
         if self.on_exceed not in (DENY, APPROVE):
             raise ValueError("on_exceed must be deny or approve")
@@ -144,8 +164,10 @@ class Budget:
     def period_start(self, now: float) -> float:
         if self.period == "total":
             return float("-inf")
-        moment = datetime.fromtimestamp(now, tz=timezone.utc)
-        start = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+        moment = datetime.fromtimestamp(now, tz=_zone(self.timezone))
+        # Where the clocks change at midnight, a day may have two midnights or none. It begins with the first one (fold=0),
+        # or at the moment to which the clocks jump.
+        start = moment.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
         if self.period == "week":
             start -= timedelta(days=start.weekday())
         elif self.period == "month":
@@ -169,14 +191,29 @@ def _plain(fields: Mapping[str, Any]) -> dict[str, Any]:
 
 @dataclass
 class Policy:
+    """The rules, the limits, and what applies where no rule fits.
+
+    An action waits for a person for ``approval_ttl`` seconds, or without an end when it is ``None``.
+
+    With ``hold_repeats_within`` a request also waits for a person when one like it was done within so many seconds
+    before: by the same tool, with the same amount and currency and one more argument in common, such as the recipient.
+    A default, a date and a yes or no do not count. Where an amount is missing, one argument in common is enough. An
+    action that only the policy has approved is looked at again right before it starts. With 0 an action that was done
+    holds nothing back.
+    """
+
     rules: list[Rule] = field(default_factory=list)
     budgets: list[Budget] = field(default_factory=list)
     default: str = APPROVE
     approval_ttl: float | None = 24 * 3600
+    hold_repeats_within: float = 0
 
     def __post_init__(self) -> None:
         if self.default not in DECISIONS:
             raise ValueError(f"default must be one of {DECISIONS}, got {self.default!r}")
+        if self.approval_ttl is not None:
+            _seconds("approval_ttl", self.approval_ttl)
+        _seconds("hold_repeats_within", self.hold_repeats_within)
 
     def decide(self, req: Request) -> tuple[str, str]:
         """The decision and the name of the rule that it comes from."""
@@ -221,11 +258,11 @@ class Policy:
                 data.update(decision=APPROVE, name=f"{rule.label()} (condition known only to the program)")
             rules.append(data)
         return {"rules": rules, "budgets": [_plain(asdict(budget)) for budget in self.budgets],
-                "default": self.default, "approval_ttl": self.approval_ttl}
+                "default": self.default, "approval_ttl": self.approval_ttl, "hold_repeats_within": self.hold_repeats_within}
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Policy:
-        unknown = set(data) - {"rules", "budgets", "default", "approval_ttl"}
+        unknown = set(data) - {"rules", "budgets", "default", "approval_ttl", "hold_repeats_within"}
         if unknown:
             raise ValueError(f"unknown policy field: {', '.join(sorted(unknown))}")
         return cls(
@@ -233,6 +270,7 @@ class Policy:
             budgets=[Budget(**budget) for budget in data.get("budgets", [])],
             default=data.get("default", APPROVE),
             approval_ttl=data.get("approval_ttl", 24 * 3600),
+            hold_repeats_within=data.get("hold_repeats_within", 0),
         )
 
     @classmethod

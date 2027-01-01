@@ -64,9 +64,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The same tests with the ledgers in PostgreSQL: the oldest version that its makers look after, and the newest.
+  postgres:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        server: ["15", "19"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.server }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      BRILLQ_LEDGER_POSTGRES: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[postgres]" --group test
+      - name: Test
+        run: python -m coverage run -m pytest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-ubuntu-latest-postgres-${{ matrix.server }}-3.13
+          path: .coverage.*
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # The results of all test runs together, on the run's summary page and as an artifact.
   coverage:
-    needs: test
+    needs: [test, postgres]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

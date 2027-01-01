@@ -5,13 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from ._console import echo, report_option, run_cli, save_report
-from .ledger import Action, Ledger, LedgerError, more_about
-from .policy import Policy
+from .ledger import EXECUTING, PENDING, Action, Ledger, more_about
+from .policy import PERIODS, Policy
+from .store import LedgerError, open_store
 
 
 def _time(value: float | None) -> str:
@@ -32,15 +35,18 @@ def _visible(text: str) -> str:
 
 
 def _line(action: Action) -> str:
+    """One action. What waits for a person also says why: it may be the repetition of another one."""
     amount = f" {action.amount} {action.currency or ''}".rstrip() if action.amount is not None else ""
-    return _visible(f"{action.id}  {action.status:<10} {action.agent}: {action.action}{amount}  ({_time(action.created_at)})")
+    why = f"  {action.reason}" if action.status == PENDING else ""
+    return _visible(f"{action.id}  {action.status:<10} {action.agent}: {action.action}{amount}  ({_time(action.created_at)}){why}")
 
 
 def _show(action: Action) -> str:
     lines = [_line(action), f"  arguments: {json.dumps(action.args, ensure_ascii=False)}",
              f"  decision: {action.reason or '-'} by {action.decided_by or '-'} at {_time(action.decided_at)}"]
     if action.attempts:
-        lines.append(f"  runs: {action.attempts}, finished {_time(action.finished_at)}")
+        lines.append(f"  runs: {action.attempts}, " + (f"started {_time(action.started_at)}" if action.status == EXECUTING
+                                                       else f"finished {_time(action.finished_at)}"))
     if action.error:
         lines.append(f"  error: {action.error}")
     if action.result is not None:
@@ -48,11 +54,23 @@ def _show(action: Action) -> str:
     return "\n".join(_visible(line) for line in lines)
 
 
+def _use(row: Mapping[str, Any]) -> str:
+    """How a budget stands: what ran in its period, what is open and may still run, and what is left."""
+    parts = []
+    if row["limit"] is not None:
+        parts.append(f"{row['spent']} spent, {row['reserved']} reserved, {row['left']} left of {row['limit']} {row['currency'] or ''}".rstrip())
+    if row["max_count"] is not None:
+        parts.append(f"{row['count']} done, {row['reserved_count']} open, {row['left_count']} left of {row['max_count']} actions")
+    zone = "" if row["period"] == "total" else f" ({row['timezone']})"
+    return f"{'; '.join(parts)} {PERIODS[row['period']]}{zone}"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="brillq-ledger",
                                      description="Review, approve and audit actions of AI agents.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--db", default="ledger.db", help="ledger file (default: ledger.db)")
+    parser.add_argument("--db", default="ledger.db",
+                        help="ledger file (default: ledger.db), or the address of a ledger in PostgreSQL: postgresql://user@host/database")
     parser.add_argument("--json", action="store_true", help="print JSON")
     sub = parser.add_subparsers(dest="command", required=True)
     report_option(sub.add_parser("demo", help="a short tour on built-in sample data, no setup needed"))
@@ -64,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--by", required=True)
     approve.add_argument("--note", default="")
     approve.add_argument("--override-budget", action="store_true")
-    reject = sub.add_parser("reject", help="reject a pending or approved action")
+    reject = sub.add_parser("reject", help="reject a pending action, or take back an approved one that has not run")
     reject.add_argument("id")
     reject.add_argument("--by", required=True)
     reject.add_argument("--reason", default="")
@@ -72,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--agent")
     history.add_argument("--status")
     history.add_argument("--limit", type=int, default=50)
-    sub.add_parser("budgets", help="use of every budget in the stored policy")
+    sub.add_parser("budgets", help="every budget of the stored policy: spent, reserved and left")
     policy = sub.add_parser("set-policy", help="store a policy from a JSON file")
     policy.add_argument("file")
     sub.add_parser("recover", help="mark actions interrupted by a crash as unknown")
@@ -96,14 +114,13 @@ def _main(argv: list[str] | None = None) -> int:
         from . import demo
 
         return demo.run(args.report)
-    if args.command != "set-policy" and not Path(args.db).exists():
-        raise FileNotFoundError(2, "No such file or directory", args.db)
     try:
         if args.command == "set-policy":
             policy = Policy.from_dict(json.loads(Path(args.file).read_bytes()))
             Ledger(args.db, policy).close()
             echo("policy stored")
             return 0
+        open_store(args.db, create=False).close()  # a mistyped name is an error, not an empty ledger
         with Ledger(args.db) as ledger:
             return _run(ledger, args)
     except LedgerError as error:
@@ -145,9 +162,7 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
             echo(_dump(rows))
             return 0
         for row in rows:
-            money = f"{row['spent']} of {row['limit']} {row['currency'] or ''}".rstrip() if row["limit"] is not None else ""
-            count = f"{row['count']} of {row['max_count']} actions" if row["max_count"] is not None else ""
-            echo(f"{row['budget']}: {', '.join(p for p in (money, count) if p)} this {row['period']}")
+            echo(f"{row['budget']}: {_use(row)}")
         if not rows:
             echo("the stored policy has no budgets")
     elif command == "recover":

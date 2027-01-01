@@ -26,6 +26,7 @@ from brillq_ledger import (
     KeyConflict,
     Ledger,
     LedgerError,
+    NoEffect,
     OutcomeUnknown,
     Policy,
     Rule,
@@ -63,6 +64,15 @@ def fails(error):
     def answer():
         raise error
     return answer
+
+
+@contextlib.contextmanager
+def killed(ledger):
+    """The process is killed as soon as an action has started: the tool does not act, and the ledger hears nothing more."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ledger, "_perform", lambda *_: fails(SystemError("killed"))())
+        with pytest.raises(SystemError):
+            yield
 
 
 OTHER = [({"amount": 45}, "amount 45 instead of 40"),
@@ -108,11 +118,10 @@ def first_request(state):
     """One request in the given state, and the tool that made it."""
     clock = Clock()
     policy = Policy([Rule("deny", currency="XXX"), Rule("approve", min_amount=100), Rule("allow")], approval_ttl=600)
-    answer = {FAILED: fails(ValueError("no such account")), UNKNOWN: fails(OutcomeUnknown("no answer")),
-              EXECUTING: fails(KeyboardInterrupt())}.get(state)
+    answer = {FAILED: fails(NoEffect("no such account")), UNKNOWN: fails(OutcomeUnknown("no answer"))}.get(state)
     ledger, pay, bank = shop(policy, answer, clock, must_match=MONEY)
     amount = 700 if state in (PENDING, APPROVED, REJECTED, EXPIRED) else 40
-    with contextlib.suppress(ValueError, LedgerError, KeyboardInterrupt):
+    with killed(ledger) if state == EXECUTING else contextlib.suppress(NoEffect, LedgerError):
         pay("INV-1", amount=amount)
     action = ledger.history()[0]
     if state == APPROVED:
@@ -139,7 +148,7 @@ def test_a_conflict_is_found_whatever_became_of_the_first_request(state):
 def test_after_a_request_that_came_to_nothing_other_data_are_decided_anew(state):
     ledger, pay, bank, _ = first_request(state)
     before = len(bank)
-    with contextlib.suppress(ValueError):  # the account is still wrong
+    with contextlib.suppress(NoEffect):  # the account is still wrong
         pay("INV-1", amount=41)
     assert len(bank) == before + 1 and [a.amount for a in ledger.history(oldest_first=True)][1:] == [41]
 
@@ -159,15 +168,14 @@ def test_an_approval_is_good_for_exactly_what_the_person_saw(must_match, other):
     assert bank == [("acme", 700.0, "EUR", "2027-01-04")] and ledger.verify()[0]
 
 
-def test_a_call_after_a_crash_does_not_run_under_the_record_of_another(monkeypatch):
-    ledger, pay, bank = shop()
-    with monkeypatch.context() as patch:
-        patch.setattr(ledger, "_run", lambda *_: fails(KeyboardInterrupt())())
-        with pytest.raises(KeyboardInterrupt):
-            pay("INV-1")  # recorded and allowed, but the process dies before it runs
-    with pytest.raises(KeyConflict, match='supplier "globex" instead of "acme"'):
-        pay("INV-1", supplier="globex")
-    assert bank == [] and pay("INV-1") == "paid 40 EUR to acme"
+def test_what_was_allowed_and_has_not_run_starts_only_with_its_own_data():
+    ledger = Ledger(policy=ALLOW)
+    allowed = ledger.propose("pay", {"to": "acme"}, amount=40, key="INV-1")
+    assert allowed.status == APPROVED
+    with pytest.raises(KeyConflict, match='to "globex" instead of "acme"'):
+        ledger.run("pay", {"to": "globex"}, lambda act: "paid globex", amount=40, key="INV-1")
+    assert ledger.run("pay", {"to": "acme"}, lambda act: "paid acme", amount=40, key="INV-1") == "paid acme"
+    assert ledger.get(allowed.id).status == SUCCEEDED and len(ledger.history()) == 1
 
 
 def test_a_repetition_for_a_service_that_knows_the_key_has_the_same_data():
@@ -315,10 +323,10 @@ def test_a_guarded_tool_finds_the_key_for_the_service():
         ship(invoice)
         keys.append(("pay", ledger.running.key))
         if invoice == 2:
-            raise ValueError("no such invoice")
+            raise NoEffect("no such invoice")
 
     pay(1)
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEffect):
         pay(2)
     for i in (0, 3):  # the inner tool has its own key, and the outer one has its key back afterwards
         assert keys[i] == keys[i + 2] and keys[i][1] != keys[i + 1][1]
@@ -336,7 +344,7 @@ def test_a_service_that_forgets_its_keys_is_not_asked_again_too_late():
         with pytest.raises(InDoubt, match="may or may not have taken effect"):
             pay("INV-1")
     clock.now += 1
-    with pytest.raises(InDoubt, match="resolve it first"):
+    with pytest.raises(InDoubt, match="Do not repeat it in any form"):
         pay("INV-1")
     assert len(bank) == 3 and ledger.history()[0].idempotent == 3600 and ledger.events()[0]["data"]["idempotent"] == 3600
     json.dumps(ledger.history()[0].to_dict())
@@ -350,7 +358,7 @@ def test_a_time_that_makes_no_sense_is_refused(wrong):
 
 def test_what_a_person_found_not_done_is_done_by_the_next_call():
     policy = Policy([Rule("allow")], [Budget(limit=100, currency="EUR", period="total")])
-    answers = [fails(OutcomeUnknown("no answer")), fails(ValueError("no such account"))]
+    answers = [fails(OutcomeUnknown("no answer")), fails(NoEffect("no such account"))]
     ledger, pay, bank = shop(policy, lambda: answers and answers.pop(0)(), must_match=MONEY)
     with pytest.raises(InDoubt):
         pay("INV-1")
@@ -362,7 +370,7 @@ def test_what_a_person_found_not_done_is_done_by_the_next_call():
     with pytest.raises(BudgetExceeded):
         pay("INV-1")
     ledger.reject(ledger.history()[0].id, by="anna")
-    with pytest.raises(ValueError, match="no such account"):
+    with pytest.raises(NoEffect, match="no such account"):
         pay("INV-1")
     with pytest.raises(InvalidState, match="no such account"):  # an ordinary failure is not tried again with the same data
         pay("INV-1")
@@ -371,30 +379,15 @@ def test_what_a_person_found_not_done_is_done_by_the_next_call():
     assert [a.status for a in ledger.history(oldest_first=True)] == [FAILED, REJECTED, SUCCEEDED] and ledger.verify()[0]
 
 
-def not_done(**about):
-    """An invoice whose first payment got no answer. A person has looked: it did not happen."""
+def test_of_two_calls_after_a_person_only_one_runs():
     answers = [fails(OutcomeUnknown("no answer"))]
-    ledger, pay, bank = shop(answer=lambda: answers and answers.pop(0)(), **about)
+    ledger, pay, bank = shop(answer=lambda: answers and answers.pop(0)())
     with pytest.raises(InDoubt):
         pay("INV-1")
-    ledger.resolve(ledger.history()[0].id, "failed", by="anna")
+    ledger.resolve(ledger.history()[0].id, "failed", by="anna")  # a person has looked: it did not happen
     bank.clear()
-    return ledger, pay, bank
-
-
-def test_two_calls_after_a_person_do_not_both_run():
-    ledger, pay, bank = not_done()
-    run = ledger._run
-
-    def after_another_call(*args):
-        ledger._run = run
-        with pytest.raises(KeyConflict):
-            pay("INV-1", supplier="globex")  # another worker comes in between, with other data
-        return run(*args)
-
-    ledger._run = after_another_call
-    assert pay("INV-1") == "paid 40 EUR to acme" and len(bank) == 1
-    assert [e["event"] for e in ledger.events()][-5:] == ["resolved", "reopened", "conflict", "started", "succeeded"]
+    assert pay("INV-1", supplier="globex") == pay("INV-1") == "paid 40 EUR to globex" and len(bank) == 1
+    assert [e["event"] for e in ledger.events()][-4:] == ["resolved", "proposed", "started", "succeeded"]
 
 
 def test_many_who_come_back_after_a_person_pay_once(tmp_path):
@@ -431,10 +424,10 @@ def test_many_who_come_back_after_a_person_pay_once(tmp_path):
 
 def test_a_failure_that_passes_may_be_tried_again():
     policy = Policy([Rule("allow")], [Budget(limit=100, currency="EUR", period="total")])
-    answers = [fails(ValueError("the account is empty")), fails(ConnectionError("closed until nine"))]
-    ledger, pay, bank = shop(policy, lambda: answers and answers.pop(0)(), must_match=MONEY, retry_failed=True)
+    answers = [fails(NoEffect("the account is empty")), fails(ConnectionRefusedError("closed until nine"))]
+    ledger, pay, bank = shop(policy, lambda: answers and answers.pop(0)(), must_match=MONEY, retry_failed=True, no_effect=ConnectionRefusedError)
     for reason in ("the account is empty", "closed until nine"):
-        with pytest.raises((ValueError, ConnectionError), match=reason):
+        with pytest.raises((NoEffect, ConnectionRefusedError), match=reason):
             pay("INV-1")
     assert [pay("INV-1"), pay("INV-1")] == ["paid 40 EUR to acme"] * 2 and len(bank) == 3
     action, = ledger.history()
@@ -444,9 +437,9 @@ def test_a_failure_that_passes_may_be_tried_again():
 
 def test_another_try_needs_room_in_the_budget_and_never_follows_an_unknown_outcome():
     policy = Policy([Rule("allow")], [Budget(limit=100, currency="EUR", period="total")])
-    answers = [fails(ValueError("the account is empty")), lambda: None, fails(OutcomeUnknown("no answer"))]
+    answers = [fails(NoEffect("the account is empty")), lambda: None, fails(OutcomeUnknown("no answer"))]
     ledger, pay, bank = shop(policy, lambda: answers.pop(0)(), retry_failed=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEffect):
         pay("INV-1", amount=60)
     pay("INV-2", amount=50)
     with pytest.raises(BudgetExceeded):
@@ -459,7 +452,8 @@ def test_another_try_needs_room_in_the_budget_and_never_follows_an_unknown_outco
     tries = []
     for reason in ("first", "second"):
         with pytest.raises(ValueError, match=reason):
-            ledger.run("send", {"to": "anna"}, lambda act, reason=reason: tries.append(act.id) or fails(ValueError(reason))(), retry_failed=True)
+            ledger.run("send", {"to": "anna"}, lambda act, reason=reason: tries.append(act.id) or fails(ValueError(reason))(),
+                       retry_failed=True, no_effect=ValueError)
     with pytest.raises(InvalidState, match="second"):
         ledger.run("send", {"to": "anna"}, lambda act: tries.append(act.id))
     assert len(tries) == 2 and len(set(tries)) == 1
@@ -472,10 +466,10 @@ def test_a_failed_request_is_not_repeated_beside_the_one_that_took_its_place():
     @ledger.guard(key="invoice")
     def pay(invoice, account):
         if account == "acne":
-            raise ValueError("no such account")
+            raise NoEffect("no such account")
         bank.append(account)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEffect):
         pay("INV-1", "acne")
     pay("INV-1", "acme")
     first, second = ledger.history(oldest_first=True)
@@ -484,7 +478,7 @@ def test_a_failed_request_is_not_repeated_beside_the_one_that_took_its_place():
         ledger.execute(first.id, lambda act: bank.append("again"), retry_failed=True)
     assert bank == ["acme"]
 
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEffect):
         pay("INV-2", "acne")
     failed = ledger.history()[0]
     assert ledger.execute(failed.id, lambda act: "by hand", retry_failed=True) == "by hand"  # nothing has taken its place
@@ -517,6 +511,7 @@ def test_a_late_success_stops_the_request_that_has_taken_its_place():
     assert isinstance(error, InvalidState) and corrected.amount == 45 and bank == [40]
 
 
+@pytest.mark.sqlite
 def test_a_damaged_history_does_not_hold_up_a_call(tmp_path):
     path = tmp_path / "ledger.db"
     ledger, pay, bank = shop(Policy(), path=path)
@@ -571,6 +566,7 @@ def test_people_see_what_was_asked_for(tmp_path, capsys):
     assert "conflict         buyer: asked for amount 45 instead of 40\n" in said and "\x1b" not in said
 
 
+@pytest.mark.sqlite
 def test_a_damaged_conflict_does_not_stop_the_report(tmp_path, capsys):
     path = tmp_path / "ledger.db"
     ledger, pay, _ = shop(path=path, must_match=MONEY)
