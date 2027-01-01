@@ -4,7 +4,7 @@
 
 First public release.
 
-- Policies with allow, approve and deny rules by action, agent, category, currency and amount.
+- Policies with allow, approve and deny rules by action, agent, category, currency and amount. A forgotten amount or currency does not lift a rule or a budget: a person decides then, and `guard()` refuses to wrap the tool without it.
 - Budgets per day, week, month or in total, by amount and by number of actions.
 - Idempotency keys, exactly-once execution with leases, crash recovery and the `unknown` state. The conditions for the service behind a tool are written down in the README.
 - `must_match` names the data that have to stay the same under a key, for example the recipient, the amount and the currency: a request that says something else raises `KeyConflict` with the differences, and the history keeps it. An action that still has to run starts only with exactly the recorded data.

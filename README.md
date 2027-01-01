@@ -166,7 +166,7 @@ pay("acme", 40)          # same request: returns the recorded result, no second 
 pay("globex", 700)       # raises ApprovalRequired with a message the agent can pass on
 ```
 
-Actions not matched by any rule wait for a person (`Policy(default="approve")`), so a new tool is never allowed by accident.
+Actions not matched by any rule wait for a person (`Policy(default="approve")`), so a new tool is never allowed by accident. Nor does a forgotten amount lift a limit: when a rule or budget for the action looks at an amount or a currency that the request does not name, a person decides, and `guard()` tells you so when it wraps the tool.
 
 ### Once per invoice
 

@@ -31,6 +31,7 @@ from brillq_ledger import (
     LedgerError,
     OutcomeUnknown,
     Policy,
+    Request,
     Rule,
 )
 from brillq_ledger.cli import main
@@ -66,6 +67,63 @@ def test_rules_decide_and_default_needs_a_person():
     assert ledger.propose("search_web", {"q": "x"}).status == APPROVED
     unknown = ledger.propose("delete_repo", {"name": "prod"})
     assert unknown.status == PENDING and unknown.rule == "default"
+
+
+@pytest.mark.parametrize(("rules", "facts", "status", "reason"), [
+    # above 100 a person decides, the rest runs: without the amount nobody knows
+    ([Rule("approve", "pay", min_amount=100), Rule("allow", "pay")], {}, PENDING, "rule 'approve pay' looks at the amount, and the request names none"),
+    ([Rule("deny", "pay", min_amount=100), Rule("allow", "pay")], {"currency": "EUR"}, PENDING, "rule 'deny pay' looks at the amount, and the request names none"),
+    ([Rule("approve", "pay", min_amount=100, currency="EUR"), Rule("allow", "pay")], {"amount": 5000}, PENDING,
+     "rule 'approve pay' looks at the currency, and the request names none"),
+    ([Rule("approve", "pa*", min_amount=100, currency="EUR"), Rule("allow")], {}, PENDING, "rule 'approve pa*' looks at the amount and the currency, and the request names none"),
+    # what the request names speaks against the strict rule
+    ([Rule("approve", "pay", min_amount=100, currency="EUR"), Rule("allow", "pay")], {"amount": 50}, APPROVED, "rule 'allow pay'"),
+    ([Rule("approve", "pay", min_amount=100, currency="EUR"), Rule("allow", "pay")], {"currency": "USD"}, APPROVED, "rule 'allow pay'"),
+    ([Rule("approve", "pay", "intern", min_amount=100), Rule("allow", "pay")], {}, APPROVED, "rule 'allow pay'"),
+    # a rule for every action: what costs nothing names no amount
+    ([Rule("approve", min_amount=100), Rule("allow")], {}, APPROVED, "rule 'allow *'"),
+    # an earlier rule that fits decides, and a stricter decision stays
+    ([Rule("allow", "pay"), Rule("approve", "pay", min_amount=100)], {}, APPROVED, "rule 'allow pay'"),
+    ([Rule("allow", "pay", max_amount=50)], {}, PENDING, "rule 'default'; rule 'allow pay' looks at the amount, and the request names none"),
+    ([Rule("allow", "pay", max_amount=50), Rule("deny", "pay")], {}, REJECTED, "rule 'deny pay'; rule 'allow pay' looks at the amount, and the request names none"),
+])
+def test_a_forgotten_amount_or_currency_does_not_lift_a_rule(rules, facts, status, reason):
+    action = Ledger(policy=Policy(rules)).propose("pay", {"to": "acme"}, **facts)
+    assert (action.status, action.reason) == (status, reason)
+
+
+def test_a_policy_can_be_asked_without_a_ledger():
+    policy = Policy([Rule("approve", "pay", min_amount=100), Rule("allow", "pay", name="small payments")])
+    assert policy.decide(Request("buyer", "pay", {}, Decimal(5), "EUR", None)) == ("allow", "small payments")
+    assert policy.decide(Request("buyer", "pay", {}, None, "EUR", None)) == ("approve", "approve pay")
+    assert policy.decide(Request("buyer", "search", {}, None, None, None)) == ("approve", "default")
+
+
+def test_a_forgotten_amount_does_not_lift_a_budget():
+    policy = Policy([Rule("allow")], [Budget(limit=100, currency="EUR", action="pay")])
+    action = Ledger(policy=policy).propose("pay", {"to": "acme"})
+    assert (action.status, action.reason) == (PENDING, "budget '100 EUR per day for pay' adds up the amount, and the request names none")
+    assert Ledger(policy=policy).propose("search").status == APPROVED
+    assert Ledger(policy=Policy([Rule("allow")], [Budget(limit=100)])).propose("search").status == APPROVED
+
+
+def test_guard_asks_for_the_amount_that_the_policy_looks_at():
+    """A rule that could never fit is a mistake in the program, and it is told when the tool is wrapped."""
+    def refund(order, amount): ...
+
+    small = Policy([Rule("allow", "refund", max_amount=50), Rule("approve", "refund")])
+    with pytest.raises(ValueError, match=r"rule 'allow refund' looks at the amount, and guard\(\) does not say where refund has it: guard\(amount="):
+        Ledger(policy=small).guard(key="order")(refund)
+    Ledger(policy=small).guard(key="order", amount="amount")(refund)
+    Ledger(policy=small).guard("search")(refund)
+    Ledger(policy=Policy([Rule("allow", max_amount=50), Rule("deny", "refund", "intern", min_amount=1)])).guard()(refund)
+    euros = Policy([Rule("allow", "refund", max_amount=50, currency="EUR")])
+    with pytest.raises(ValueError, match="rule 'allow refund' looks at the currency"):
+        Ledger(policy=euros).guard(amount="amount")(refund)
+    Ledger(policy=euros).guard(amount="amount", currency="EUR")(refund)
+    with pytest.raises(ValueError, match="budget '90 per day for refund' adds up the amount"):
+        Ledger(policy=Policy(budgets=[Budget(limit=90, action="refund")])).guard()(refund)
+    Ledger(policy=Policy(budgets=[Budget(max_count=9, action="refund")])).guard()(refund)
 
 
 def test_same_request_returns_the_same_record():

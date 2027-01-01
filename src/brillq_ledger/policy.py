@@ -67,20 +67,32 @@ class Rule:
         self.max_amount = to_decimal(self.max_amount)
 
     def matches(self, req: Request) -> bool:
+        return self._nothing_against(req) and not self.missing(req) and (self.when is None or bool(self.when(req)))
+
+    def _nothing_against(self, req: Request) -> bool:
+        """Whether all that the request names fits this rule."""
         if not fnmatch.fnmatchcase(req.action, self.action):
             return False
         if not fnmatch.fnmatchcase(req.agent, self.agent):
             return False
         if self.category is not None and req.category != self.category:
             return False
-        if self.currency is not None and _currency(req.currency) != _currency(self.currency):
+        currency = _currency(req.currency)
+        if self.currency is not None and currency is not None and currency != _currency(self.currency):
             return False
         low, high = to_decimal(self.min_amount), to_decimal(self.max_amount)
-        if low is not None and (req.amount is None or req.amount < low):
-            return False
-        if high is not None and (req.amount is None or req.amount > high):
-            return False
-        return self.when is None or bool(self.when(req))
+        return req.amount is None or ((low is None or req.amount >= low) and (high is None or req.amount <= high))
+
+    def missing(self, req: Request) -> str:
+        """What this rule looks at and the request does not name: the amount, the currency, both or nothing."""
+        return " and ".join(what for what, asked, named in (
+            ("the amount", self.min_amount is not None or self.max_amount is not None, req.amount is not None),
+            ("the currency", _currency(self.currency) is not None, _currency(req.currency) is not None)) if asked and not named)
+
+    def leaves_open(self, req: Request) -> bool:
+        """Whether nobody can tell if this rule fits, because the request does not name what it looks at. A rule for
+        every action is not meant: a search costs nothing, so it names no amount."""
+        return self.action != "*" and bool(self.missing(req)) and self._nothing_against(req)
 
     def label(self) -> str:
         return self.name or f"{self.decision} {self.action}"
@@ -125,6 +137,10 @@ class Budget:
         currency = _currency(req.currency)
         return self.currency is None or currency is None or currency == _currency(self.currency)
 
+    def leaves_open(self, req: Request) -> bool:
+        """Whether this budget is about the action and cannot count it, because the request names no amount."""
+        return self.action != "*" and self.limit is not None and req.amount is None and self.applies(req)
+
     def period_start(self, now: float) -> float:
         if self.period == "total":
             return float("-inf")
@@ -163,10 +179,38 @@ class Policy:
             raise ValueError(f"default must be one of {DECISIONS}, got {self.default!r}")
 
     def decide(self, req: Request) -> tuple[str, str]:
+        """The decision and the name of the rule that it comes from."""
+        return self.judge(req)[:2]
+
+    def judge(self, req: Request) -> tuple[str, str, str]:
+        """The decision, the name of the rule and the reason. The first rule that fits decides. But a stricter one
+        before it may look at an amount or a currency that the request does not name; then a person decides, so that
+        a forgotten amount does not lift a limit."""
+        unclear = list[Rule]()
         for rule in self.rules:
             if rule.matches(req):
-                return rule.decision, rule.label()
-        return self.default, "default"
+                decision, name = rule.decision, rule.label()
+                break
+            if rule.leaves_open(req):
+                unclear.append(rule)
+        else:
+            decision, name = self.default, "default"
+        if not unclear:
+            return decision, name, f"rule '{name}'"
+        cause = next((rule for rule in unclear if rule.decision != ALLOW), None) if decision == ALLOW else None
+        hint = f"rule '{(cause or unclear[0]).label()}' looks at {(cause or unclear[0]).missing(req)}, and the request names none"
+        return (APPROVE, cause.label(), hint) if cause else (decision, name, f"rule '{name}'; {hint}")
+
+    def unsaid(self, action: str, agent: str, amount: bool, currency: bool) -> str:
+        """What a wrapper for this very action has to name, because a rule or a budget for it looks at it."""
+        named = Request(agent, action, {}, Decimal(0) if amount else None, "XXX" if currency else None, None)
+        for rule in self.rules:
+            if rule.action == action and fnmatch.fnmatchcase(agent, rule.agent) and rule.missing(named):
+                return f"rule '{rule.label()}' looks at {rule.missing(named)}"
+        for budget in self.budgets:
+            if budget.action == action and fnmatch.fnmatchcase(agent, budget.agent) and budget.limit is not None and not amount:
+                return f"budget '{budget.label()}' adds up the amount"
+        return ""
 
     def to_dict(self) -> dict[str, Any]:
         """The policy as plain data. A rule with ``when`` becomes "a person decides", since code cannot be stored."""

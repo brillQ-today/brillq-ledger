@@ -648,13 +648,15 @@ class Ledger:
     def _record(self, db: sqlite3.Connection, req: Request, key: str, memory: int, now: float, line: list[Action]) -> Action:
         """Decide a request that has not been seen before, and store it. ``line`` holds those whose place it takes."""
         key = self._next_key(line[-1]) if line else key
-        decision, rule = self.policy.decide(req)
-        reason = f"rule '{rule}'"
+        decision, rule, reason = self.policy.judge(req)
         if decision == ALLOW:
             over = self._exceeded(db, req, now)
+            unclear = next((b for b in self.policy.budgets if b.leaves_open(req)), None)
             if over:
                 decision = DENY if any(b.on_exceed == DENY for b in over) else APPROVE
                 reason = "budget '" + "', '".join(b.label() for b in over) + "' would be exceeded"
+            elif unclear:
+                decision, reason = APPROVE, f"budget '{unclear.label()}' adds up the amount, and the request names none"
         status = {ALLOW: APPROVED, APPROVE: PENDING, DENY: REJECTED}[decision]
         action_id = uuid.uuid4().hex
         ttl = self.policy.approval_ttl
@@ -928,6 +930,8 @@ class Ledger:
         other arguments say and whichever agent asks. A request that failed or
         was refused may come again with other arguments and is then decided
         anew. Without a key, or when it gives nothing, every argument counts.
+        When a rule or budget for this tool looks at an amount or a currency,
+        leaving it out raises ``ValueError``.
 
         ``must_match`` names the arguments that have to be the recorded ones
         when a key comes again, for example ``("supplier", "amount",
@@ -970,6 +974,9 @@ class Ledger:
             for what, argument in (("amount", amount), ("key", key)):
                 if isinstance(argument, str) and argument not in signature.parameters and extra is None:
                     raise ValueError(f"{name} has no argument {argument!r} to take the {what} from")
+            if unsaid := self.policy.unsaid(name, agent, amount is not None, currency is not None):
+                raise ValueError(f"{unsaid}, and guard() does not say where {name} has it: "
+                                 'guard(amount="<name of the argument>", currency="<name of the argument, or EUR>")')
             known = {*signature.parameters, "*", *(what for what, how in (("amount", amount), ("currency", currency)) if how is not None)}
             for argument in _names(must_match):
                 if key is None:

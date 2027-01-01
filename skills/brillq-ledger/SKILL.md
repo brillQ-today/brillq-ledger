@@ -22,6 +22,7 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
    @ledger.guard(agent="support-bot", amount="amount", currency="EUR", key="order_id", must_match=("customer", "amount"))
    def refund(order_id: str, customer: str, amount: float, note: str = ""): ...
    ```
+   - `amount` and `currency` say what the rules and budgets look at. When one for this tool needs them and they are missing, `guard()` raises `ValueError`; a request without them waits for a person.
    - `key` names the argument that says what the action is about (an invoice, an order). A repeated call with another date or note then does not act twice. Without it every argument counts.
    - `must_match` names what has to stay the same: for payments the recipient, the amount and the currency. A call with another amount raises `KeyConflict` instead of returning the result of the first one.
    - Several payments for one invoice are told apart by their number: `key=lambda v: (v["invoice"], v["part"])`. Never use the invoice alone when it is paid in parts.
