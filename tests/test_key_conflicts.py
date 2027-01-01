@@ -429,6 +429,42 @@ def test_many_who_come_back_after_a_person_pay_once(tmp_path):
         assert sorted(paid) == sorted(done) and len({invoice for invoice, _ in paid}) == len(paid) and ledger.verify()[0]
 
 
+def test_a_failure_that_passes_may_be_tried_again():
+    policy = Policy([Rule("allow")], [Budget(limit=100, currency="EUR", period="total")])
+    answers = [fails(ValueError("the account is empty")), fails(ConnectionError("closed until nine"))]
+    ledger, pay, bank = shop(policy, lambda: answers and answers.pop(0)(), must_match=MONEY, retry_failed=True)
+    for reason in ("the account is empty", "closed until nine"):
+        with pytest.raises((ValueError, ConnectionError), match=reason):
+            pay("INV-1")
+    assert [pay("INV-1"), pay("INV-1")] == ["paid 40 EUR to acme"] * 2 and len(bank) == 3
+    action, = ledger.history()
+    assert (action.status, action.attempts) == (SUCCEEDED, 3) and ledger.verify()[0]
+    assert [e["event"] for e in ledger.events()] == ["proposed", *["started", "failed"] * 2, "started", "succeeded"]
+
+
+def test_another_try_needs_room_in_the_budget_and_never_follows_an_unknown_outcome():
+    policy = Policy([Rule("allow")], [Budget(limit=100, currency="EUR", period="total")])
+    answers = [fails(ValueError("the account is empty")), lambda: None, fails(OutcomeUnknown("no answer"))]
+    ledger, pay, bank = shop(policy, lambda: answers.pop(0)(), retry_failed=True)
+    with pytest.raises(ValueError):
+        pay("INV-1", amount=60)
+    pay("INV-2", amount=50)
+    with pytest.raises(BudgetExceeded):
+        pay("INV-1", amount=60)
+    for _ in range(2):
+        with pytest.raises(InDoubt):
+            pay("INV-3", amount=50)
+    assert [entry[1] for entry in bank] == [60, 50, 50]
+
+    tries = []
+    for reason in ("first", "second"):
+        with pytest.raises(ValueError, match=reason):
+            ledger.run("send", {"to": "anna"}, lambda act, reason=reason: tries.append(act.id) or fails(ValueError(reason))(), retry_failed=True)
+    with pytest.raises(InvalidState, match="second"):
+        ledger.run("send", {"to": "anna"}, lambda act: tries.append(act.id))
+    assert len(tries) == 2 and len(set(tries)) == 1
+
+
 def test_a_failed_request_is_not_repeated_beside_the_one_that_took_its_place():
     ledger = Ledger(policy=ALLOW)
     bank = []

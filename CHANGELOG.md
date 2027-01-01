@@ -8,7 +8,7 @@ First public release.
 - Budgets per day, week, month or in total, by amount and by number of actions.
 - Idempotency keys, exactly-once execution with leases, crash recovery and the `unknown` state. The conditions for the service behind a tool are written down in the README.
 - `must_match` names the data that have to stay the same under a key, for example the recipient, the amount and the currency: a request that says something else raises `KeyConflict` with the differences, and the history keeps it. An action that still has to run starts only with exactly the recorded data.
-- Approval, rejection, expiry, budget override, worker `drain()`, tool decorator `guard()`; its `key` says which calls are the same request, for example one payment per invoice or per instalment.
+- Approval, rejection, expiry, budget override, worker `drain()`, tool decorator `guard()`; its `key` says which calls are the same request, for example one payment per invoice or per instalment, and `retry_failed` whether a request that failed may run again.
 - Hash-chained event history with verification and export.
 - Measured with payments that real models made, the instalments of real loans and fines, processes that are killed on the way and a second verifier in another language (`validation/`).
 - `brillq-ledger` command for pending actions, decisions, budgets, recovery and audit.

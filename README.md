@@ -183,7 +183,7 @@ pay("INV-1042", "acme", 45, "EUR", "2027-01-05")    # KeyConflict: amount 45 ins
 
 `KeyConflict` tells the agent in one sentence what differs, `differences` holds it for your code, and the history keeps the attempt. `must_match="*"` compares every argument. Without `must_match` the third call returns the recorded result as well: nothing is paid twice, but nobody hears that 45 was asked for and 40 was paid. For payments, name the recipient, the amount and the currency.
 
-A payment that failed or was refused may come again with corrected arguments; it is then decided anew. And whatever you name: a payment that still has to run, for example after an approval, starts only with exactly the recorded data. 700 EUR to globex that Anna approved never become 900 EUR to someone else.
+A payment that failed or was refused may come again with corrected arguments; it is then decided anew. With the same arguments a failed one raises `InvalidState` and the reason, so an agent that repeats itself does not knock on a closed door; `retry_failed=True` lets it run again, for failures that pass, such as an empty account. And whatever you name: a payment that still has to run, for example after an approval, starts only with exactly the recorded data. 700 EUR to globex that Anna approved never become 900 EUR to someone else.
 
 ### Instalments and partial payments
 
@@ -254,7 +254,7 @@ The ledger starts an action once. Whether the bank, the mail server or the shop 
 It holds under these conditions:
 
 - **Everything goes through one ledger.** A tool that the agent can reach another way, or a second ledger file, is outside of it.
-- **The tool says when it does not know.** A timeout, a broken connection or an error 500 is `OutcomeUnknown`. Any other exception means "this did certainly not happen", and the request may run again.
+- **The tool says when it does not know.** A timeout, a broken connection or an error 500 is `OutcomeUnknown`. Any other exception means "this did certainly not happen": the action has failed, and its budget is free again.
 - **One call, one effect.** Two transfers in one tool are one action for the ledger. If the first one goes through and the second one fails, only you can tell.
 - **No retries behind its back.** An HTTP client that repeats a request on its own needs the key as well.
 - **The lease is longer than the call.** Give the request a timeout that is shorter than the lease (300 seconds unless you set another).
@@ -308,7 +308,7 @@ Ten small tools for people who build with AI agents. Each works on its own, has 
 | [brillQ Schema](https://github.com/brillQ-today/brillq-schema) | one JSON Schema for every model provider |
 | [brillQ Digest](https://github.com/brillQ-today/brillq-digest) | tables and time series in a few hundred tokens |
 | [brillQ Patch](https://github.com/brillQ-today/brillq-patch) | applies the patches models actually write |
-| [brillQ Flow](https://github.com/brillQ-today/brillq-flow) | stops prompt injection at the tool call |
+| [brillQ Flow](https://github.com/brillQ-today/brillq-flow) | holds back tool calls that prompt injection may have caused |
 | **brillQ Ledger** | approvals, exactly-once actions and budgets |
 | [brillQ Fuse](https://github.com/brillQ-today/brillq-fuse) | a circuit breaker for runs that loop or overspend |
 | [brillQ Signal](https://github.com/brillQ-today/brillq-signal) | checks agent traces against the OpenTelemetry conventions |

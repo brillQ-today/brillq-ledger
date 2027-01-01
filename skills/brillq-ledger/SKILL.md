@@ -30,6 +30,7 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
    - it recognises the key: hand over `ledger.running.key` inside the tool (`action.key` in an executor) and set `idempotent=True`, or the number of seconds for which it remembers a key;
    - it does not: leave `idempotent` out.
    In both cases raise `OutcomeUnknown` when the tool cannot tell whether the call took effect (timeout, broken connection, error 5xx), and give the call a timeout shorter than the lease.
+   Any other exception means that nothing happened. The same call then raises `InvalidState` with the reason; set `retry_failed=True` when such a failure can pass and the call may run again.
 6. Run `ledger.drain(handlers)` in a worker, or let the agent call the tool again after approval.
 
 ## Checking the work

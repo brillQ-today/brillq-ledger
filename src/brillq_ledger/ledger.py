@@ -881,20 +881,21 @@ class Ledger:
         key: str | None = None,
         idempotent: bool | float = False,
         must_match: str | Iterable[str] | None = None,
+        retry_failed: bool = False,
     ) -> Any:
         """Propose and, if allowed, execute in one call. Raises ApprovalRequired or ActionRejected otherwise.
 
         Under a key of your own the action starts only with the recorded data. The other options are those of :meth:`propose`.
         """
         req, same = Request(agent, action, dict(args or {}), _amount(amount), currency, category), _Same(_names(must_match))
-        return self._run(self._propose(req, key, idempotent, same, runs=True), executor, req, same)
+        return self._run(self._propose(req, key, idempotent, same, runs=True), executor, req, same, retry_failed)
 
-    def _run(self, record: Action, executor: Callable[[Action], Any], req: Request, same: _Same) -> Any:
+    def _run(self, record: Action, executor: Callable[[Action], Any], req: Request, same: _Same, retry_failed: bool) -> Any:
         if record.status == PENDING:
             raise ApprovalRequired(record)
         if record.status in (REJECTED, EXPIRED):
             raise ActionRejected(record)
-        return self._execute(record.id, executor, req=req, same=same)
+        return self._execute(record.id, executor, retry_failed, req, same)
 
     def drain(self, handlers: Mapping[str, Callable[[Action], Any]]) -> list[tuple[Action, Any]]:
         """Execute every approved action that has a handler, for example after people approved them."""
@@ -917,7 +918,8 @@ class Ledger:
               currency: str | Callable[[dict[str, Any]], Any] | None = None, category: str | None = None,
               key: str | Callable[[dict[str, Any]], Any] | None = None,
               must_match: str | Iterable[str] | None = None,
-              idempotent: bool | float = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+              idempotent: bool | float = False,
+              retry_failed: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator for a tool function: every call goes through the ledger.
 
         ``amount``, ``currency`` and ``key`` name an argument of the tool (or
@@ -938,6 +940,10 @@ class Ledger:
         ``idempotent`` says that the service behind the tool removes duplicates
         by key: ``True``, or the number of seconds for which it remembers one.
         The tool finds the key in ``ledger.running.key``.
+
+        A call that failed raises :class:`InvalidState` with the reason when it
+        comes again, so an agent that repeats itself does not knock on a closed
+        door. With ``retry_failed`` it runs once more, for failures that pass.
 
         When the policy needs a person, the call raises
         :class:`ApprovalRequired` with a message for the agent.
@@ -984,7 +990,7 @@ class Ledger:
                 about = pick_key(values)
                 own = None if about is None or about == "" else self.make_key("", name, {"key": about})
                 record = self._propose(req, own, idempotent, same, runs=True, replaces=own is not None)
-                return self._run(record, lambda act: fn(*bound.args, **bound.kwargs), req, same)
+                return self._run(record, lambda act: fn(*bound.args, **bound.kwargs), req, same, retry_failed)
 
             return wrapper
 
