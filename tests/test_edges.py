@@ -8,6 +8,8 @@ import pathlib
 import random
 import re
 import sqlite3
+import subprocess
+import sys
 from decimal import Decimal
 
 import pytest
@@ -375,6 +377,29 @@ def test_an_amount_beyond_all_measure_is_refused_when_it_is_asked_for(amount):
     for limit in ({"limit": amount, "currency": "EUR"}, {"max_count": 1}):
         with pytest.raises(ValueError, match="an amount in the policy has at most 30 digits before the point and 30 after it, got "):
             Policy([Rule("allow", max_amount=amount)] if "max_count" in limit else [], [Budget(**limit)])
+
+
+def test_a_whole_number_beyond_all_measure_is_refused_without_the_c_library_for_decimals():
+    """Some builds of Python come without it, and the one written in Python converts no number of thousands of digits."""
+    program = """
+import sys
+sys.modules["_decimal"] = None
+from decimal import Decimal
+from brillq_ledger import Budget, Ledger, Policy, Rule
+for number in (10**5000, -10**5000):
+    for ask in (lambda: Ledger(policy=Policy()).propose("refund", {}, amount=number), lambda: Budget(number, currency="EUR"), lambda: Rule("allow", max_amount=number)):
+        try:
+            ask()
+        except ValueError as refused:
+            print(refused)
+ledger = Ledger(policy=Policy([Rule("allow", max_amount=10**30 - 1)]))
+print(ledger.propose("refund", {}, amount=10**30 - 1).amount, hasattr(Decimal, "__slots__"))
+"""
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=120)
+    lines = done.stdout.splitlines()
+    assert done.returncode == 0 and len(lines) == 7, done.stderr
+    assert all("at most 30 digits before the point" in line for line in lines[:3]) and "zero or more" in lines[3]
+    assert lines[-1] == "9" * 30 + " True"
 
 
 def test_sums_of_the_largest_amounts_are_exact():

@@ -31,6 +31,7 @@ from .policy import (
     shown,
     sized,
     to_decimal,
+    whole,
 )
 from .store import LedgerError, Store, open_store
 
@@ -209,7 +210,7 @@ def _amount(value: Decimal | float | str | int | None) -> Decimal | None:
     if value is None:
         return None
     try:
-        amount = value if isinstance(value, Decimal) else Decimal(value) if type(value) is int else Decimal(str(value).strip())
+        amount = value if isinstance(value, Decimal) else whole(value) if type(value) is int else Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
         raise ValueError(f"amount must be a number, got {shown(value)}") from None
     if not amount.is_finite() or amount < 0:

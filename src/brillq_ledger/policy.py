@@ -35,13 +35,19 @@ def sized(number: Decimal) -> bool:
     return number.is_finite() and number.adjusted() < DIGITS and isinstance(exponent, int) and exponent >= -DIGITS
 
 
+def whole(number: int) -> Decimal:
+    """A whole number as a decimal, and one beyond all measure as the nearest that is: where Python comes without the C
+    library for decimals, a number of thousands of digits cannot be converted."""
+    return Decimal(max(-10**DIGITS, min(number, 10**DIGITS)))
+
+
 def to_decimal(value: Amount | None) -> Decimal | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (Decimal, int, float, str)):
         raise TypeError(f"an amount in the policy must be a number, got {type(value).__name__}: {shown(value)}")
     try:
-        number = value if isinstance(value, Decimal) else Decimal(value) if isinstance(value, int) else Decimal(str(value).strip())
+        number = value if isinstance(value, Decimal) else whole(value) if isinstance(value, int) else Decimal(str(value).strip())
     except InvalidOperation:
         raise ValueError(f"an amount in the policy must be a number, got {shown(value)}") from None
     if not number.is_finite():
