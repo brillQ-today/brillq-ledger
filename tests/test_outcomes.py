@@ -2,6 +2,10 @@
 
 import contextlib
 import pickle
+import sqlite3
+import threading
+import time
+import types
 
 import pytest
 from test_key_conflicts import Clock, fails, killed
@@ -338,6 +342,75 @@ def test_a_worker_stops_at_an_outcome_that_only_it_knows(monkeypatch):
         ledger.drain({"pay": pay})
     assert paid == [0] and (told.value.outcome, told.value.result) == ("succeeded", "paid")
     assert [action.status for action in ledger.history(oldest_first=True)] == [EXECUTING, APPROVED]
+
+
+@pytest.mark.parametrize(("blocked", "attempts"), [(True, 1), (False, 7)], ids=["every attempt waits as long as it may", "every attempt fails at once"])
+def test_recording_an_outcome_has_one_deadline_for_all_attempts(monkeypatch, blocked, attempts):
+    """Half a minute in all, and not half a minute for each of seven attempts and the pauses between them."""
+    from brillq_ledger import ledger as module
+    from brillq_ledger import store
+
+    now, waits = [1000.0], []
+    monkeypatch.setattr(module, "PAUSES", (0.1, 0.3, 1.0, 3.0, 9.0, 17.0))
+    clock = types.SimpleNamespace(time=time.time, monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+    monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(store, "time", clock)
+    ledger = Ledger(policy=POLICY)
+
+    def locked():  # another program holds the ledger: the store waits as long as it may and gives up
+        waits.append(ledger._store.patience)
+        now[0] += waits[-1] if blocked else 0
+        raise sqlite3.OperationalError("database is locked")
+
+    def tool(_):
+        monkeypatch.setattr(ledger._store, "_commit", locked)
+        return "paid"
+
+    with pytest.raises(NotRecorded, match="database is locked") as told:
+        start(ledger, "guard", tool)
+    assert (told.value.outcome, told.value.result) == ("succeeded", "paid") and len(waits) == attempts
+    assert now[0] - 1000 == pytest.approx(module.RECORDING)
+    assert waits == pytest.approx([30.0] if blocked else [30.0, 29.9, 29.6, 28.6, 25.6, 16.6, 0.1])  # none waits beyond the deadline
+    assert ledger._store.patience == 30.0  # and whoever writes next waits as long as ever
+
+
+@pytest.mark.sqlite
+def test_a_hurried_transaction_waits_for_a_lock_no_longer_than_it_may(tmp_path, monkeypatch):
+    from brillq_ledger import store
+
+    with Ledger(tmp_path / "ledger.db", POLICY) as ledger:
+        def waiting():
+            with ledger._tx() as (db, _):
+                return db.execute("PRAGMA busy_timeout").fetchone()[0]
+
+        monkeypatch.setattr(store, "time", types.SimpleNamespace(monotonic=lambda: 1000.0))
+        assert waiting() == 30_000
+        for end, milliseconds in ((1000.25, 250), (1007, 7000), (1100, 30_000), (995, 100)):
+            with ledger._store.hurried(end):
+                assert waiting() == milliseconds
+            assert waiting() == 30_000
+
+
+def test_a_hurried_transaction_does_not_wait_for_the_other_threads_either():
+    """Every one of them may wait half a minute for its turn, and a payment that was made waits behind them."""
+    ledger, holds, go = Ledger(policy=POLICY), threading.Event(), threading.Event()
+
+    def busy():
+        with ledger._tx():
+            holds.set()
+            go.wait(60)
+
+    other = threading.Thread(target=busy)
+    other.start()
+    holds.wait(60)
+    try:
+        with pytest.raises(TimeoutError, match="other threads of this program keep the ledger busy"), ledger._store.hurried(time.monotonic()):
+            pytest.fail("the other thread still holds the ledger")  # pragma: no cover
+    finally:
+        go.set()
+        other.join()
+    with ledger._store.hurried(time.monotonic() + 60):
+        assert ledger.history() == []
 
 
 def test_an_outcome_in_doubt_needs_no_record():

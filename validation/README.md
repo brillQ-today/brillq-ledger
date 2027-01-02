@@ -134,6 +134,7 @@ With brillQ Ledger and a `key` no operation was done twice in any of the 25 scen
 
 - Both verifiers come to the same head for all 1,800 ledgers of the crash test.
 - **Whoever computes the whole chain again is found only by a head that was saved somewhere else.** `export` shows the number and the hash of every event, and the event with the saved number must still have the saved hash. A saved head protects only what happened before it: heads saved in the middle of the file found all 611 edits before that point and none of the 189 after it.
+- **Whoever cuts off the newest actions together with their events leaves an intact history that is shorter.** Both verifiers accept it, and a saved head shows it: the event with the saved number is missing. This edit is not among those of the table; [a test](../tests/test_edges.py) holds it for `verify`.
 
 ### Random sequences
 
@@ -148,6 +149,7 @@ After every call the states, the budgets and the refusals were those of the mode
 - **The total of an invoice.** The ledger knows the parts and not the invoice. Six parts of an invoice that has five are six payments.
 - **Another amount under a used key, without `must_match`.** The recorded result comes back, and nobody hears that something else was asked for.
 - **A worker that sleeps longer than its lease.** When a person has meanwhile said that the payment failed, and it runs again, the sleeper wakes up and the bank pays twice. The history then ends with `late_succeeded`. The bank pays once when it recognises the key.
+- **The newest actions cut off.** A history that ends earlier is intact. Only a head that was saved elsewhere shows that something is missing.
 - **Edits of the stored policy.** It is not part of the chain.
 
 ## Limits of the measurement

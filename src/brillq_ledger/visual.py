@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from decimal import Decimal
+from decimal import MAX_EMAX, Decimal, Overflow, localcontext
 from typing import Any
 
 from ._stage import Stage, cell, grid, page, section, text_width
@@ -101,7 +101,9 @@ def draw(ledger: Ledger) -> Stage:
     y = top + 172 * rows + 6
     for budget in budgets:
         spent, reserved, limit = (Decimal(budget[name]) for name in ("spent", "reserved", "limit"))
-        shares = [float(part / limit) if limit else 1.0 for part in (spent, spent + reserved)]
+        with localcontext() as context:  # an amount beyond all measure in the file does not stop the picture
+            context.Emax, context.traps[Overflow] = MAX_EMAX, False
+            shares = [float(part / limit) if limit else 1.0 for part in (spent, spent + reserved)]
         stage.text(60, y - 5 if reserved else y + 4, f"{spent:,} of {limit:,} {budget['currency'] or ''} {PERIODS[budget['period']]}", 17, at=1.4, limit=360)
         if reserved:
             stage.text(60, y + 15, f"{reserved:,} more reserved", 14, colour="goldtext", at=1.4, limit=360)
@@ -150,7 +152,7 @@ def report(ledger: Ledger) -> str:
     if spending:
         sections.append(section("Budgets", grid(["Budget", "Period", "Limit", "Spent", "Reserved", "Left", "Actions"], [
             [cell(b["budget"]), cell(b["period"] if b["period"] == "total" else f"{b['period']}, {b['timezone']}"), cell(b["limit"] or "none"),
-             cell(b["spent"]), cell(b["reserved"]), cell(b["left"] or "no limit"),
+             cell(b["spent"] or ""), cell(b["reserved"] or ""), cell(b["left"] or "no limit"),
              cell(f"{b['count']} done, {b['reserved_count']} open" + (f", {b['left_count']} left of {b['max_count']}" if b["max_count"] is not None else ""))]
             for b in spending])))
     sections.append(section("History", f"<p>{cell(message, 'good' if intact else 'bad')}</p>" + grid(["Event", "What", "Action", "Who", "Hash", ""], history)))

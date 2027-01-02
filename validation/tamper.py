@@ -61,14 +61,15 @@ def varied(file: Path) -> None:
         for i in range(40):
             now[0] += 1234.5678901
             text = odd[i % len(odd)]
+            name = text.replace("\x00", "\x7f")  # an argument and a result may hold a NUL character, a name and a note may not
             action = ledger.propose("pay", {"to": text, "rate": 10.0 ** (i - 20), "n": i, "ok": None}, currency="EUR",
-                                    agent=f"agent {text}", amount=[20, "0.10", 700, 120, 33.5][i % 5], category=text)
+                                    agent=f"agent {name}", amount=[20, "0.10", 700, 120, 33.5][i % 5], category=name)
             with suppress(LedgerError, NoEffect):
                 if action.status == "pending" and i % 4:
-                    ledger.approve(action.id, by=text, note=text) if i % 4 > 1 else ledger.reject(action.id, by=text, reason=text)
+                    ledger.approve(action.id, by=name, note=name) if i % 4 > 1 else ledger.reject(action.id, by=name, reason=name)
                 ledger.execute(action.id, [lambda _, text=text: {"receipt": text, "fee": 0.1}, fail, silent][i % 3])
             if i % 7 == 0 and ledger.get(action.id).status == "unknown":
-                ledger.resolve(action.id, "succeeded", by=text, result=[1.5, text])
+                ledger.resolve(action.id, "succeeded", by=name, result=[1.5, text])
 
 
 # ---------------------------------------------------------------------------------------------- single edits

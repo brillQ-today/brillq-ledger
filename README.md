@@ -105,7 +105,7 @@ brillq-ledger demo --report demo.html
 - **Every instalment is paid, once.** With the contract and the number of the part as the `key`, all 29,798 payments go through and none goes through twice. With the contract alone, 97.3% of the instalments of the loans are taken for repeats of the first. The number belongs in the key.
 - **Changed data are noticed.** The script asks for every payment again, and for 21,939 of them with another amount, currency or recipient. `must_match` refuses 100.0% of these with the reason; the key alone answers them with the result of the payment that was made. And of 29,798 payments that a person had approved, none started with other data.
 - **Workers die, and the books still agree with the bank.** No invoice is paid twice, none is called unpaid by mistake, and the daily limit holds in all 300 rounds. A table in which the worker looks first pays 18.7% twice, and one in which it claims first leaves 10.0% open for ever. The price: when an answer is missing, a person looks at the statement of the bank, 754 times for the 3,000 invoices, or 48 times when the bank recognises the key.
-- **What it misses.** Where every argument counts and nothing tells two instalments apart, the second one looks like a repeat: 10 of 27 that a user of AgentDojo wanted were held back, and all 27 with the recipient and the amount as the key or with `hold_repeats_within`. The parts are not added up against the total of the invoice. An edit of the history is found every time, unless somebody computes the whole chain again: against that, keep a saved head. More in [validation/README.md](validation/README.md).
+- **What it misses.** Where every argument counts and nothing tells two instalments apart, the second one looks like a repeat: 10 of 27 that a user of AgentDojo wanted were held back, and all 27 with the recipient and the amount as the key or with `hold_repeats_within`. The parts are not added up against the total of the invoice. An edit of the history is found every time, unless somebody computes the whole chain again or cuts off its newest part as a whole: against both, keep a saved head. More in [validation/README.md](validation/README.md).
 
 brillQ ran the measurement; the payments of the models, the loans and the fines are the work of others, the changed requests, the bank and the crash test are ours. [GitHub repeats it](https://github.com/brillQ-today/brillq-ledger/actions/workflows/validation.yml) after every change of the code, and so can you: `python validation/run.py --check`. If you try the library on data of your own, [tell us what came out](https://github.com/brillQ-today/brillq-ledger/issues/new?template=2-measurement.yml), good or bad.
 
@@ -131,7 +131,7 @@ Apart from that one scenario, both ledgers had done each operation once in the e
 
 An AI agent that sends emails, pays invoices, changes records or orders goods needs more than a prompt that says "be careful". Agents retry when a call times out, frameworks replay steps, and two workers can pick up the same task, so the same invoice can be paid twice. Large or unusual actions should wait for a person, and someone has to keep the total spending in check.
 
-brillQ Ledger sits between the agent and the tools that act. Each action is recorded before it runs: small routine ones go through, larger ones wait for approval, and those that would break a spending limit are refused. An action runs once, however often the agent asks, and when the agent asks for the same invoice with another amount, it is told instead of getting a quiet "paid". If the process crashes in the middle of a payment, the ledger marks it as unknown and asks a person instead of paying again. Every decision is kept in a history that shows any later edit.
+brillQ Ledger sits between the agent and the tools that act. Each action is recorded before it runs: small routine ones go through, larger ones wait for approval, and those that would break a spending limit are refused. An action runs once, however often the agent asks, and when the agent asks for the same invoice with another amount, it is told instead of getting a quiet "paid". If the process crashes in the middle of a payment, the ledger marks it as unknown and asks a person instead of paying again. Every decision is kept in a chained history: a check shows a later edit, and the last link, kept in another place, also shows a history that was cut off or written again.
 
 Use it wherever an agent can spend money, send messages or change data.
 
@@ -144,7 +144,7 @@ Six guarantees, enforced in code and not in the prompt:
 - 🧾 **The same data.** A key that comes back with another amount, currency or recipient is refused with the reason, and an approval counts only for what the person has seen.
 - 💶 **Spending limits.** A daily or monthly limit per currency, agent, action or category, plus limits on the number of actions ("at most 20 e-mails a day"). Payments that are approved and still to come take their room as well.
 - 💥 **Crash safety.** If the process dies or the answer gets lost while a payment is in flight, the ledger knows it does not know, and asks a person instead of paying again, also when the agent comes back with another note.
-- 🔗 **Audit.** Every decision and outcome is in a hash-chained history; any edit, deletion or reordering is detected.
+- 🔗 **Audit.** Every decision and outcome is in a hash-chained history. `verify` detects an event or an action that was edited, removed, inserted or put in another place. A history that was cut off at its end or written again as a whole is detected by [a head that you keep elsewhere](#audit).
 
 All of it lives in one SQLite file that several processes can share. No server, no dependencies. [Several machines](#several-machines) share a PostgreSQL database instead.
 
@@ -155,6 +155,13 @@ pip install git+https://github.com/brillQ-today/brillq-ledger
 ```
 
 Run `brillq-ledger` without arguments for an overview and `brillq-ledger --help` for every option. Output is coloured on a terminal (set `NO_COLOR=1` to switch that off). Wrong input gets a one-line message and exit code 2, not a traceback.
+
+| Exit code | The command … |
+|---:|---|
+| 0 | has done what it was asked for, also when there was nothing to show |
+| 2 | has not, and one line says why: wrong input, an id that no action has, a decision that the state of the action does not allow, a file that is not there |
+| 3 | was `verify`, and the history was changed or the file is damaged |
+| 130 | was stopped with Ctrl+C |
 
 ## 📖 Usage
 
@@ -184,7 +191,13 @@ pay("acme", 40)          # same request: returns the recorded result, no second 
 pay("globex", 700)       # raises ApprovalRequired with a message the agent can pass on
 ```
 
-Actions not matched by any rule wait for a person (`Policy(default="approve")`), so a new tool is never allowed by accident. Nor does a forgotten amount lift a limit: when a rule or budget for the action looks at an amount or a currency that the request does not name, a person decides, and `guard()` tells you so when it wraps the tool.
+Actions not matched by any rule wait for a person (`Policy(default="approve")`), so a new tool is never allowed by accident. Nor does a forgotten amount lift a limit: when a rule or budget for the action looks at an amount or a currency that the request does not name, a person decides, and `guard()` tells you so when it wraps the tool. A rule or budget for every action (`*`) means every tool whose `guard()` names an `amount`: a call that leaves it out waits for a person, and a search does not.
+
+A name in a rule or a budget means itself: `action="pay"` is the action `pay`, and `agent="crew[intern]"` is the agent that is called so. Only `*` stands for something else, for any text, as in `search_*`. Categories work in the same way.
+
+In `guard()`, `amount="amount"` names the parameter that holds the amount, and `currency="EUR"` is the currency itself, because `pay` has no parameter of that name. A tool that collects keywords (`**more`) names them in the same way, as in `currency="currency"`. There only capitals, as in `"EUR"`, are the currency itself.
+
+`Ledger()` takes the name of its file as a `str` or an `os.PathLike`, such as a `pathlib.Path`. Anything else, such as the `None` of a setting that nobody has set, raises `TypeError`, and no file is made.
 
 ### Once per invoice
 
@@ -203,6 +216,10 @@ pay("INV-1042", "acme", 45, "EUR", "2027-01-05")    # KeyConflict: amount 45 ins
 `KeyConflict` tells the agent in one sentence what differs, `differences` holds it for your code, and the history keeps the attempt. `must_match="*"` compares every argument. Without `must_match` the third call returns the recorded result as well: nothing is paid twice, but nobody hears that 45 was asked for and 40 was paid. For payments, name the recipient, the amount and the currency.
 
 A payment that failed or was refused may come again with corrected arguments; it is then decided anew. With the same arguments a failed one raises `InvalidState` and the reason, so an agent that repeats itself does not knock on a closed door; `retry_failed=True` lets it run again, for failures that pass, such as an empty account. And whatever you name: a payment that still has to run, for example after an approval, starts only with exactly the recorded data. 700 EUR to globex that Anna approved never become 900 EUR to someone else.
+
+**The same data are those with the same record.** The ledger records arguments as JSON, and two values are the same when that text is the same. So a tuple is the list of its items, and `Decimal("40.10")` is the text `"40.10"`. But `40` is not `40.0`, `1` is not `"1"` or `True`, `10**20` is not `1e20`, and an argument that is `None` is not one that is missing. `must_match` compares the arguments that it names in this way. Only the amount and the currency are compared there by what they mean: `40`, `40.0` and `"40.00"` are one amount, `eur` and `EUR` one currency. Right before a start the ledger compares every argument as it is recorded, also those that a tool collects with `**more`: 700 that Anna approved does not start as `700.0`. What JSON has no type for is recorded as its text, `str(value)`. What that text leaves out, nobody sees and nothing compares; so a table or an array (pandas, NumPy), whose text leaves out rows, raises `TypeError`.
+
+A key belongs to one tool. `guard()` makes the name of the tool a part of the key, so the invoice that `pay` knows does not stand in the way of a `refund` with the same number. A `key` that comes again through `run()` or `propose()` with another action raises `KeyConflict`, with or without `must_match`.
 
 ### Instalments and partial payments
 
@@ -251,6 +268,7 @@ brillq-ledger --db ledger.db budgets
 - An approved action that never runs keeps its room. `history --status approved` shows it, and `reject` takes it back.
 - Only a person gets past a limit: with `--override-budget`, or by recording `failed` for a payment that did go through.
 - Days, weeks and months begin at midnight UTC, or where you say: `Budget(limit=100, currency="EUR", timezone="Europe/Warsaw")`.
+- A limit is in one currency, and `Budget(limit=100)` without `currency` raises `ValueError`: amounts of different currencies are never added up. A budget without a currency counts actions (`max_count`), whatever they cost. An amount that names no currency takes its room under every limit for its action. One in another currency takes none. So where the agent names the currency, the rule that allows names it too, `Rule("allow", action="pay", max_amount=100, currency="EUR")`, and payments in other currencies wait for a person.
 
 ### When the outcome is not known
 
@@ -262,6 +280,8 @@ brillq-ledger --db ledger.db resolve 3f2a91c0 --outcome succeeded --by anna --no
 ```
 
 After `--outcome failed` the same request may run again.
+
+`recover` shows two kinds of actions. One that is `unknown` waits for a person. One that is still `executing` either runs or has lost its process: its line names the end of its lease, and from then on `recover` shows it as `unknown`. Whoever is sure that the process is dead can `resolve` it before that.
 
 **When nothing has happened, the tool has to say so.** Name the exceptions that mean it, or raise `NoEffect` yourself. Then the action has `failed`, its amount is free again, and the exception comes through:
 
@@ -288,7 +308,7 @@ The ledger starts an action once. Whether the bank, the mail server or the shop 
 | The service … | What you get | What you do |
 |---|---|---|
 | **recognises a key that comes again**, as many payment services do | exactly once, without a person | hand over `ledger.running.key` and set `idempotent=True`, or the number of seconds for which the service remembers a key |
-| **can be asked** what it has done | exactly once, and your code decides | call `recover()`, look up every action of `history(status="unknown", limit=-1)` there and settle it with `resolve()` |
+| **can be asked** what it has done | exactly once, and your code decides | call `recover()`, which returns every action whose outcome nobody knows; look up each that is `unknown` there and settle it with `resolve()`. One that is still `executing` comes back as `unknown` after `lease_until` |
 | **can do neither** | at most once; when an answer is missing, a person decides | leave `idempotent` out; the person uses `recover` and `resolve` |
 
 It holds under these conditions:
@@ -321,14 +341,23 @@ brillq-ledger --db ledger.db verify     # 42 events, chain intact, head 9c1e...
 brillq-ledger --db ledger.db export > history.jsonl
 ```
 
-`verify` recomputes the hash chain and checks that every action is exactly as its last event left it. The [format of the history](validation/README.md#the-format-of-the-history) is written down, with a second verifier for Node.js, so nobody has to take our word for it.
+`verify` recomputes the hash chain and checks that every action is exactly as its last event left it. So it notices an event or an action that was edited, removed or inserted, and events that were put in another order. The [format of the history](validation/README.md#the-format-of-the-history) is written down, with a second verifier for Node.js, so nobody has to take our word for it.
+
+What `verify` cannot notice is a history that is intact and not the real one: the newest actions cut off together with their events, an older copy of the file, or a chain that was computed again as a whole. That takes a head that is kept where nobody who writes to the ledger can reach it. Keep the line that `verify` prints, and look later whether the event with that number is still there, with a hash that begins with those digits:
+
+```bash
+brillq-ledger --db ledger.db verify                 # 42 events, chain intact, head 9c1e4f0a7b2d8e61: keep this line in another place
+brillq-ledger --db ledger.db export | sed -n 42p    # later: event 42 with a "hash" that begins with 9c1e4f0a7b2d8e61, or the history was changed
+```
+
+A head vouches for what happened before it. So keep one as often as it matters, for example every evening.
 
 ## 🔧 How it works
 
 - `propose()` stores the request under an idempotency key (agent, action, arguments, amount and currency, or your own key) and decides it by the first matching rule. Allowed actions reserve their amount in the budgets at once; approved ones when the person approves.
 - A key that comes again leads to the recorded request. `must_match` compares the data; right before a start the ledger compares all of them, whatever `must_match` says. A difference raises `KeyConflict` and is noted in the history.
 - `execute()` moves an action to `executing` with a lease inside a database transaction, runs the executor outside it, and records `succeeded` (budget spent), `failed` (budget released) or `unknown` (budget kept reserved).
-- A success that cannot be recorded, because the disk is full or the database is away, is tried again for half a minute. After that the call raises `NotRecorded` with the result, and the action stays in doubt.
+- A success that cannot be recorded, because the disk is full or the database is away, is tried again for half a minute. All attempts have this one deadline: none begins after it, and none waits beyond it for others who write. Then the call raises `NotRecorded` with the result, and the action stays in doubt. Only an attempt during which the network to PostgreSQL falls silent can take longer, up to the timeouts of that connection (30 seconds).
 - Every write happens in one transaction at a time, `BEGIN IMMEDIATE` in SQLite and an advisory lock in PostgreSQL, so two processes cannot create or start the same action twice. A request that takes the place of a failed or refused one is recorded in the same transaction in which the ledger looks at the earlier one: of all requests with one key, at most one is alive.
 - A request that may repeat a running one waits up to ten seconds for its end, and then for a person.
 - With `hold_repeats_within` a request is compared with every action of the same tool that was done within that time. So choose hours, not months.
@@ -352,8 +381,10 @@ brillq-ledger --db ledger.db export > history.jsonl
 - The lease (300 seconds unless you set another) must be longer than the tool can take. A worker that wakes up after it may still pay, although a person has settled the action in the meantime. A service that recognises the key prevents that.
 - Every call that ends with an exception waits for a person, unless `no_effect` names it. Put the guard on the tool that acts, and keep read-only tools outside.
 - Tools are plain functions; wrap an async tool in a function that runs it to the end.
-- Amounts in different currencies are counted separately; there is no conversion.
-- The hash chain shows changes made to the file; it does not prevent someone with write access from replacing the whole file or recomputing the chain. Export the head hash (`verify`) to a separate place to detect that.
+- Amounts in different currencies are counted separately; there is no conversion. So every limit names its currency, and a budget without one only counts actions.
+- An amount has at most 30 digits before the point and 30 after it. The name of an agent, an action, a category or a currency has at most 150 characters, and a `key` of your own at most 500. None of them contains a NUL character, and neither does the name or the note of a person. What does not fit raises `ValueError` before anything is recorded, in SQLite as in PostgreSQL.
+- `verify` notices an event or an action that was edited, removed or inserted. It cannot notice a history that is intact and not the real one: the newest actions cut off together with their events, an older copy of the file, or a chain that someone with write access has computed again. Only [a head kept in another place](#audit) shows that, and it vouches for what happened before it.
+- A limit adds up the actions of its period at every request, from the records themselves, so its sums cannot differ from the history. A call therefore takes longer the more actions the period holds. Under a daily limit it took about 1 ms, with 2,000 actions in the file as with 24,000; under a limit with `period="total"` it took 4 ms with 2,000 actions, 12 ms with 8,000 and 29 ms with 24,000 (SQLite, 120 payments a day, the median of 200 calls on a shared Linux machine).
 - The stored policy is not part of the chain. A program that passes its own policy stores it again at every start; the command line relies on the stored one.
 
 ## 🧰 The brillQ family

@@ -10,7 +10,7 @@ from brillq_ledger import Budget, Ledger, LedgerError, Policy, Rule, visual
 from brillq_ledger.cli import main
 
 POLICY = Policy(rules=[Rule("allow", max_amount=100), Rule("approve")],
-                budgets=[Budget(limit=1000, period="total"), Budget(limit=300, period="week", on_exceed="approve")])
+                budgets=[Budget(limit=1000, period="total", currency="EUR"), Budget(limit=300, period="week", on_exceed="approve", currency="EUR")])
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ def test_a_changed_event_is_circled(path):
 
 
 def test_what_is_reserved_is_told_from_what_is_spent(path):
-    with Ledger(path, Policy([Rule("allow")], [Budget(1000, currency="EUR", period="total"), Budget(50, max_count=7, period="month", timezone="Europe/Warsaw")])) as ledger:
+    with Ledger(path, Policy([Rule("allow")], [Budget(1000, currency="EUR", period="total"), Budget(50, "month", "EUR", max_count=7, timezone="Europe/Warsaw")])) as ledger:
         ledger.run("pay", {"invoice": 1}, lambda act: "paid", amount=40, currency="EUR")
         ledger.propose("pay", {"invoice": 2}, amount=10, currency="EUR")
     picture, html = both(path)
@@ -62,8 +62,7 @@ def test_what_is_reserved_is_told_from_what_is_spent(path):
 def test_an_empty_ledger_and_hostile_names(path, tmp_path, kept_in):
     Ledger(path, POLICY).close()
     both(path)
-    evil = EVIL.replace("\ud800", "")
-    fill(str(tmp_path / "b.db"), 3, evil if kept_in is str else evil.replace("\0", ""))  # PostgreSQL stores no such text
+    fill(str(tmp_path / "b.db"), 3, EVIL.replace("\ud800", "").replace("\0", "")[:150])  # what a name may hold and how long it may be
     both(str(tmp_path / "b.db"))
 
 

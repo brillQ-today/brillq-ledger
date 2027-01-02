@@ -99,7 +99,7 @@ class Action:
 
     def other(self, asked: Action, must_match: str | None) -> dict[str, Any]:
         """What a request says differently, of all that has to be the same."""
-        names = {None: [], "amount": ["name", "amount"], "n": ["name", "n"], "*": ["name", "amount", "n"]}[must_match]
+        names = {None: ["name"], "amount": ["name", "amount"], "n": ["name", "n"], "*": ["name", "amount", "n"]}[must_match]
         return {name: getattr(asked, name) for name in names if getattr(asked, name) != getattr(self, name)}
 
     def like(self, other: Action) -> bool:

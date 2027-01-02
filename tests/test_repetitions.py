@@ -93,6 +93,8 @@ WITHOUT_AMOUNT = [
     (dict(lines=[{"item": "tea", "count": 2}]), dict(lines=[{"item": "tea", "count": 3}, {"item": "milk"}]), True),
     (dict(lines=[{"item": "tea", "count": 2}]), dict(lines=[{"item": "milk", "count": 3}]), False),
     (dict(lines=["tea", "milk"]), dict(lines=["milk", "tea"]), False),
+    (dict(to="anna"), dict(to={"name": "anna"}), False),  # a word and something that holds it
+    (dict(urgent=True), dict(urgent=1), False),  # a yes is not the number one
     ({}, {}, None),
 ]
 

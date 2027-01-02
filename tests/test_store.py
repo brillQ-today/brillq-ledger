@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import types
 import uuid
 
@@ -234,7 +235,7 @@ def test_every_transaction_waits_for_the_disk(tmp_path):
 @pytest.mark.parametrize("hold", [0, 3600])
 def test_a_request_reads_an_index_and_not_the_whole_ledger(tmp_path, hold):
     """A ledger grows for years. What a request costs must not grow with it."""
-    with Ledger(tmp_path / "ledger.db", Policy([Rule("allow")], [Budget(5, period="day")], hold_repeats_within=hold)) as ledger:
+    with Ledger(tmp_path / "ledger.db", Policy([Rule("allow")], [Budget(5, "day", "EUR")], hold_repeats_within=hold)) as ledger:
         ledger.run("pay", {"to": "acme", "n": 1}, lambda act: "paid", amount=1)
         asked = []
         ledger._store._conn.set_trace_callback(asked.append)
@@ -448,7 +449,7 @@ def test_without_the_driver_it_says_what_to_install(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "psycopg", None)
     with pytest.raises(LedgerError, match=r"needs psycopg: pip install 'brillq-ledger\[postgres\]'"):
         Ledger(PLACE)
-    assert main(["--db", PLACE, "pending"]) == 1
+    assert main(["--db", PLACE, "pending"]) == 2
     assert "pip install 'brillq-ledger[postgres]'" in capsys.readouterr().err
 
 
@@ -585,6 +586,19 @@ def test_a_real_server_ends_the_wait_for_a_lock(place_there):
             pays(ledger, 1)
         assert ledger.history() == []  # those who only read do not wait
     assert pays(ledger, 1) == "paid"
+    ledger.close()
+
+
+@needs_server
+def test_a_real_server_ends_the_wait_of_a_hurried_transaction_at_its_deadline(place_there):
+    import psycopg
+
+    ledger = Ledger(place_there, ALLOW)
+    with psycopg.connect(SERVER) as other:
+        other.execute(ledger._store._write.rpartition("; ")[2])
+        with pytest.raises(psycopg.errors.LockNotAvailable), ledger._store.hurried(time.monotonic() + 0.05):  # without it, half a minute
+            pays(ledger, 1)
+    assert pays(ledger, 1) == "paid" and "lock_timeout = '30s'" in ledger._store._write
     ledger.close()
 
 

@@ -16,6 +16,7 @@ from test_key_conflicts import killed
 
 from brillq_ledger import (
     APPROVED,
+    EXECUTING,
     EXPIRED,
     FAILED,
     PENDING,
@@ -108,7 +109,38 @@ def test_a_forgotten_amount_does_not_lift_a_budget():
     action = Ledger(policy=policy).propose("pay", {"to": "acme"})
     assert (action.status, action.reason) == (PENDING, "budget '100 EUR per day for pay' adds up the amount, and the request names none")
     assert Ledger(policy=policy).propose("search").status == APPROVED
-    assert Ledger(policy=Policy([Rule("allow")], [Budget(limit=100)])).propose("search").status == APPROVED
+    assert Ledger(policy=Policy([Rule("allow")], [Budget(limit=100, currency="EUR")])).propose("search").status == APPROVED
+
+
+@pytest.mark.parametrize(("policy", "why"), [
+    (Policy([Rule("allow")], [Budget(100, currency="EUR")]), "budget '100 EUR per day for *' adds up the amount, and the request names none"),
+    (Policy([Rule("deny", min_amount=100), Rule("allow")]), "rule 'deny *' looks at the amount, and the request names none"),
+])
+def test_a_tool_that_costs_something_does_not_pass_a_limit_for_every_action_by_naming_no_amount(policy, why):
+    ledger, paid = Ledger(policy=policy), []
+
+    @ledger.guard(amount="amount", currency="EUR")
+    def pay(to, amount=None):
+        paid.append(to)
+        return "paid"
+
+    @ledger.guard()
+    def search(what):
+        return "found"
+
+    assert pay("acme", 90) == "paid" and search("acme") == "found"  # a search costs nothing, and nobody has forgotten an amount
+    with pytest.raises(ApprovalRequired) as waiting:
+        pay("globex")
+    assert waiting.value.action.reason == why and paid == ["acme"]
+    ledger.approve(waiting.value.action.id, by="anna")
+    assert pay("globex") == "paid" and paid == ["acme", "globex"]
+
+
+def test_an_amount_without_a_currency_does_not_pass_a_rule_for_every_action():
+    ledger = Ledger(policy=Policy([Rule("deny", min_amount=1000, currency="EUR"), Rule("allow")]))
+    for amount, currency, status in ((5000, "EUR", REJECTED), (5000, None, PENDING), (5000, "USD", APPROVED), (5, None, APPROVED), (None, None, APPROVED)):
+        assert ledger.propose("pay", {"to": "acme"}, amount=amount, currency=currency).status == status
+    assert "rule 'deny *' looks at the currency, and the request names none" in [action.reason for action in ledger.history()]
 
 
 def test_guard_asks_for_the_amount_that_the_policy_looks_at():
@@ -125,8 +157,8 @@ def test_guard_asks_for_the_amount_that_the_policy_looks_at():
     with pytest.raises(ValueError, match="rule 'allow refund' looks at the currency"):
         Ledger(policy=euros).guard(amount="amount")(refund)
     Ledger(policy=euros).guard(amount="amount", currency="EUR")(refund)
-    with pytest.raises(ValueError, match="budget '90 per day for refund' adds up the amount"):
-        Ledger(policy=Policy(budgets=[Budget(limit=90, action="refund")])).guard()(refund)
+    with pytest.raises(ValueError, match="budget '90 EUR per day for refund' adds up the amount"):
+        Ledger(policy=Policy(budgets=[Budget(limit=90, currency="EUR", action="refund")])).guard()(refund)
     Ledger(policy=Policy(budgets=[Budget(max_count=9, action="refund")])).guard()(refund)
 
 
@@ -228,9 +260,9 @@ def test_crash_during_execution_needs_a_person_unless_idempotent():
         ledger.execute(action.id, lambda a: "never")
     with pytest.raises(InDoubt, match="is being executed right now"):
         ledger.execute(action.id, lambda a: "again")
-    assert ledger.recover() == []
+    assert [(a.id, a.status, a.lease_until) for a in ledger.recover()] == [(action.id, EXECUTING, clock.now + 60)]  # it may still report
     clock.now += 60
-    assert [a.id for a in ledger.recover()] == [action.id]
+    assert [(a.id, a.status) for a in ledger.recover()] == [(action.id, UNKNOWN)] == [(a.id, a.status) for a in ledger.recover()]
     with pytest.raises(InDoubt, match="may or may not have taken effect"):
         ledger.execute(action.id, lambda a: "again")
     resolved = ledger.resolve(action.id, "succeeded", by="anna", result={"checked": "bank statement"})
@@ -366,7 +398,7 @@ def test_cli(tmp_path, capsys):
     assert main(["--db", db, "show", small.id]) == 0
     assert main(["--db", db, "verify"]) == 0
     assert "chain intact" in capsys.readouterr().out
-    assert main(["--db", db, "approve", big.id, "--by", "anna"]) == 1
+    assert main(["--db", db, "approve", big.id, "--by", "anna"]) == 2
     assert main(["--db", db, "export"]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert json.loads(lines[-1])["event"] == "approved"
@@ -846,7 +878,7 @@ def test_a_damaged_policy_is_named(tmp_path, capsys):
         raw.close()
         with pytest.raises(LedgerError, match="policy stored in"):
             Ledger(path)
-        assert main(["--db", str(path), "verify"]) == 1
+        assert main(["--db", str(path), "verify"]) == 2
         assert "store it again" in capsys.readouterr().err
     Ledger(path, open_policy()).close()
     assert main(["--db", str(path), "verify"]) == 0
@@ -886,7 +918,7 @@ def test_mistakes_in_a_policy_are_reported(data, message):
 
 def test_rules_and_budgets_match_agent_category_and_currency():
     policy = Policy(rules=[Rule("deny", agent="intern*"), Rule("allow", category="food", currency="eur", min_amount=1)],
-                    budgets=[Budget(max_count=1, agent="cook", name="one meal"), Budget(limit=5, category="food")])
+                    budgets=[Budget(max_count=1, agent="cook", name="one meal"), Budget(limit=5, currency="EUR", category="food")])
     ledger = Ledger(policy=policy)
     assert ledger.propose("buy", agent="intern-1").status == REJECTED
     assert ledger.propose("buy", agent="cook", category="food", currency="EUR", amount=2).status == APPROVED
@@ -1059,7 +1091,7 @@ def test_cli_decisions_and_json(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == []
     assert main(["--db", db, "expire"]) == 0  # the deadline of 2023 is long past
     assert waiting.id in capsys.readouterr().out
-    assert main(["--db", db, "reject", waiting.id, "--by", "anna"]) == 1
+    assert main(["--db", db, "reject", waiting.id, "--by", "anna"]) == 2
     assert "cannot be rejected" in capsys.readouterr().err
 
 
@@ -1094,7 +1126,7 @@ def test_cli_takes_the_first_characters_of_an_id(tmp_path, capsys, monkeypatch):
         assert said in capsys.readouterr().out
     for typed, why in (("0123456", "0123456 is too short for an id: give its first 8 characters or more"), ("01234567", "2 actions have an id that begins with 01234567: give more of it"),
                        ("d" * 8, "no action with id dddddddd"), ("dd", "no action with id dd"), ("order d", "no action with id order d")):
-        assert main(["--db", path, "approve", typed, "--by", "anna"]) == 1
+        assert main(["--db", path, "approve", typed, "--by", "anna"]) == 2
         assert capsys.readouterr().err == f"brillq-ledger: {why}\n"
 
 
@@ -1135,3 +1167,41 @@ def test_one_thing_is_told_as_one(tmp_path, capsys):
     with Ledger(tmp_path / "other.db", policy=Policy([Rule("deny")])) as ledger:
         ledger.propose("pay", {"to": "acme"})
         assert ledger.verify()[1].startswith("1 event, chain intact")
+
+
+def test_the_command_line_shows_what_still_runs_after_a_crash(tmp_path, capsys):
+    """Nothing whose outcome nobody knows is left out: neither what is in doubt, nor what a dead process has left running."""
+    path = str(tmp_path / "ledger.db")
+    with Ledger(path, open_policy(), lease=365 * DAY) as ledger:
+        with pytest.raises(InDoubt):
+            ledger.run("pay", {"to": "globex"}, lambda act: fails_with(OutcomeUnknown("no answer")), amount=7, currency="EUR")
+        with killed(ledger):
+            ledger.run("pay", {"to": "acme"}, lambda act: "never", amount=5, currency="EUR")
+        running = ledger.history()[0]
+        assert [(action.status, action.args["to"]) for action in ledger.recover()] == [(UNKNOWN, "globex"), (EXECUTING, "acme")]
+    assert main(["--db", path, "recover"]) == 0
+    doubt, still = capsys.readouterr().out.splitlines()
+    assert "unknown" in doubt and still.startswith(f"{running.id}  executing  agent: pay 5 EUR")
+    assert still.endswith("running, or its process has died: the lease ends " + time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(running.lease_until)))
+    assert main(["--db", path, "--json", "recover"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [(row["status"], row["args"]["to"]) for row in rows] == [("unknown", "globex"), ("executing", "acme")] and rows[1]["lease_until"] == running.lease_until
+    assert main(["--db", path, "resolve", running.id, "--outcome", "succeeded", "--by", "anna"]) == 0 and main(["--db", path, "recover"]) == 0
+    assert capsys.readouterr().out.count("\n") == 2  # the resolved one, and the one that is still in doubt
+
+
+def fails_with(error):
+    raise error
+
+
+def test_what_the_ledger_refuses_ends_with_one_line_and_the_exit_code_of_wrong_input(tmp_path, capsys):
+    path = str(tmp_path / "ledger.db")
+    with Ledger(path, Policy(rules=[Rule("allow")])) as ledger:
+        ledger.run("pay", {"n": 1}, lambda act: "ok", amount=5)
+        done = ledger.history()[0].id
+    for command in (["show", "0123456789abcdef"], ["show", "abc"], ["show", "no\nsuch\u2028action"], ["approve", done, "--by", "anna"],
+                    ["reject", done, "--by", "anna"], ["resolve", done, "--outcome", "failed", "--by", "anna"], ["approve", "--by", "an\0na", done]):
+        assert main(["--db", path, *command]) == 2, command
+        out, error = capsys.readouterr()
+        assert out == "" and error.startswith("brillq-ledger: ") and error.count("\n") == 1 and "\u2028" not in error, command
+    assert main(["--db", path, "verify"]) == 0

@@ -158,7 +158,7 @@ def test_every_way_to_a_run_after_midnight_keeps_the_limit_of_that_day(way, othe
 
 def test_what_nobody_decided_in_time_takes_no_room():
     clock = Clock()
-    ledger = Ledger(policy=Policy([Rule("approve", "pay", max_amount=80), Rule("allow", "pay")], [Budget(100, action="pay")], approval_ttl=DAY), clock=clock)
+    ledger = Ledger(policy=Policy([Rule("approve", "pay", max_amount=80), Rule("allow", "pay")], [Budget(100, currency="EUR", action="pay")], approval_ttl=DAY), clock=clock)
     waiting = ask(ledger, 1)
     clock.now += DAY + 1
     assert use(ledger) == ("0", "0", "100")
@@ -280,7 +280,7 @@ def test_a_person_may_go_past_a_limit_and_the_budget_says_so():
 def test_actions_are_counted_like_money():
     clock = Clock()
     clock.now = at("2027-01-31T23:00:00", "Europe/Warsaw")
-    policy = Policy([Rule("allow")], [Budget(max_count=3, action="send", timezone="Europe/Warsaw", period="month"), Budget(9, max_count=4, period="total")])
+    policy = Policy([Rule("allow")], [Budget(max_count=3, action="send", timezone="Europe/Warsaw", period="month"), Budget(9, currency="EUR", max_count=4, period="total")])
     ledger = Ledger(policy=policy, clock=clock)
     actions = [ledger.propose("send", {"to": n}) for n in range(4)]
     assert [action.status for action in actions] == [APPROVED] * 3 + [REJECTED]
@@ -295,7 +295,7 @@ def test_actions_are_counted_like_money():
 
 def test_the_command_line_shows_what_is_spent_reserved_and_left(tmp_path, capsys):
     policy = Policy([Rule("allow")], [Budget(max_count=3, action="send", timezone="Europe/Warsaw", period="month"),
-                                      Budget(9, currency="EUR", max_count=4, period="total"), Budget("2.5", action="pay", period="week", name="coffee")])
+                                      Budget(9, currency="EUR", max_count=4, period="total"), Budget("2.5", currency="EUR", action="pay", period="week", name="coffee")])
     with Ledger(tmp_path / "ledger.db", policy) as ledger:
         ledger.propose("send", {"to": "anna"})
         ledger.run("pay", {"to": "acme"}, lambda act: "paid", amount="1.50", currency="EUR")
@@ -304,7 +304,7 @@ def test_the_command_line_shows_what_is_spent_reserved_and_left(tmp_path, capsys
     month, total, week = capsys.readouterr().out.splitlines()
     assert month == "3 actions per month for send: 0 done, 1 open, 2 left of 3 actions this month (Europe/Warsaw)"
     assert total == "9 EUR and 4 actions per total for *: 1.50 spent, 1 reserved, 6.50 left of 9 EUR; 1 done, 2 open, 1 left of 4 actions in total"
-    assert week.startswith("coffee: ") and week.endswith(" left of 2.5 this week (UTC)")
+    assert week.startswith("coffee: ") and week.endswith(" left of 2.5 EUR this week (UTC)")
 
 
 # ---------------------------------------------------------------------------------------------- the calendar
@@ -326,7 +326,7 @@ PERIODS = [  # The first moment of a period, in the time of the zone. Days on wh
 @pytest.mark.parametrize(("period", "start", "zone"), PERIODS)
 def test_a_period_begins_at_midnight_in_its_time_zone(period, start, zone):
     first = at(start, zone)
-    budget = Budget(100, period=period, timezone=zone)
+    budget = Budget(100, period, "EUR", timezone=zone)
     assert {budget.period_start(first + hours * HOUR) for hours in (0, 0.5, 1.5, 2)} == {first} and budget.period_start(first - 0.001) < first
 
     clock = Clock()
@@ -365,8 +365,8 @@ def test_a_total_never_begins_anew():
 def test_a_time_zone_that_nobody_knows_is_refused():
     for name in ("Europe/Warszawa", "../etc/passwd", ""):
         with pytest.raises(ValueError, match=r"unknown time zone .* Windows needs the package tzdata"):
-            Budget(100, timezone=name)
-    policy = Policy.from_json('{"budgets": [{"limit": "5", "timezone": "Europe/Warsaw"}]}')
+            Budget(100, currency="EUR", timezone=name)
+    policy = Policy.from_json('{"budgets": [{"limit": "5", "currency": "EUR", "timezone": "Europe/Warsaw"}]}')
     assert policy.budgets[0].timezone == "Europe/Warsaw" and policy.to_dict()["budgets"][0]["timezone"] == "Europe/Warsaw"
 
 

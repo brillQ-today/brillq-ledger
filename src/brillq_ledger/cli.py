@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from ._console import echo, report_option, run_cli, save_report
+from ._console import echo, one_line, report_option, run_cli, save_report
 from .ledger import (
     APPROVED,
     EXECUTING,
@@ -54,7 +54,8 @@ def _line(action: Action) -> str:
     """One action. What waits for a person also says why: it may be the repetition of another one, or nobody knows how it
     ended."""
     amount = f" {action.amount} {action.currency or ''}".rstrip() if action.amount is not None else ""
-    about = {PENDING: action.reason, UNKNOWN: action.error, FAILED: action.error}.get(action.status)
+    about = {PENDING: action.reason, UNKNOWN: action.error, FAILED: action.error,
+             EXECUTING: f"running, or its process has died: the lease ends {_time(action.lease_until)}"}.get(action.status)
     why = f"  {about}" if about else ""
     return _visible(f"{action.id}  {action.status:<10} {action.agent}: {action.action}{amount}  ({_time(action.created_at)}){why}")
 
@@ -131,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("budgets", help="every budget of the stored policy: spent, reserved and left")
     policy = sub.add_parser("set-policy", help="store a policy from a JSON file")
     policy.add_argument("file", help="JSON with the rules and budgets")
-    sub.add_parser("recover", help="every action whose outcome is not known, also those that a crash has interrupted")
+    sub.add_parser("recover", help="every action whose outcome is not known: those in doubt, and those that still run or that a crash has interrupted")
     resolve = sub.add_parser("resolve", help="record what really happened to an unknown action")
     resolve.add_argument("id", help=ID)
     resolve.add_argument("--outcome", choices=["succeeded", "failed"], required=True, help="failed means that nothing has happened: the same request may run again")
@@ -157,16 +158,16 @@ def _main(argv: list[str] | None = None) -> int:
         return demo.run(args.report)
     try:
         if args.command == "set-policy":
-            policy = Policy.from_dict(json.loads(Path(args.file).read_bytes()))
+            policy = Policy.from_json(Path(args.file).read_bytes())
             Ledger(args.db, policy).close()
             echo("policy stored")
             return 0
         open_store(args.db, create=False).close()  # a mistyped name is an error, not an empty ledger
         with Ledger(args.db) as ledger:
             return _run(ledger, args)
-    except LedgerError as error:
-        echo(f"brillq-ledger: {error}", file=sys.stderr)
-        return 1
+    except LedgerError as error:  # what the ledger refuses is told in one line, like any other wrong input
+        echo(f"brillq-ledger: {one_line(error)}", file=sys.stderr)
+        return 2
 
 
 def _run(ledger: Ledger, args: argparse.Namespace) -> int:
@@ -205,19 +206,18 @@ def _run(ledger: Ledger, args: argparse.Namespace) -> int:
             echo(_dump(rows))
             return 0
         for row in rows:
-            echo(f"{row['budget']}: {_use(row)}")
+            echo(one_line(f"{row['budget']}: {_use(row)}"))
         if not rows:
             echo("the stored policy has no budgets")
     elif command == "recover":
-        ledger.recover()
-        emit(ledger.history(status=UNKNOWN, limit=-1, oldest_first=True))
+        emit(ledger.recover())
     elif command == "resolve":
         emit([ledger.resolve(args.id, args.outcome, args.by, note=args.note)])
     elif command == "expire":
         emit(ledger.expire())
     elif command == "verify":
         ok, message = ledger.verify()
-        echo(_dump({"ok": ok, "message": message}) if args.json else message if ok else f"TAMPERED: {message}")
+        echo(_dump({"ok": ok, "message": message}) if args.json else one_line(message if ok else f"TAMPERED: {message}"))
         return 0 if ok else 3
     elif command == "report":
         from . import visual

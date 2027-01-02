@@ -84,6 +84,7 @@ class Store(abc.ABC):
     name: str  # for messages, without a password
     _write: str  # begins a transaction that nobody else can come between
     _read: str  # begins one that sees everything at the same moment
+    patience = 30.0  # the seconds for which a transaction that writes waits for the others
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -111,6 +112,19 @@ class Store(abc.ABC):
                 raise LedgerError("the ledger is in the middle of a decision: a rule may read from it, but not write to it")
             with self._transaction(self._write):
                 yield self
+
+    @contextlib.contextmanager
+    def hurried(self, end: float) -> Iterator[None]:
+        """Inside, a transaction that writes waits for the others, threads and programs, only until this moment of
+        ``time.monotonic()``, and for a tenth of a second when it has passed."""
+        if not self._lock.acquire(timeout=max(end - time.monotonic(), 0.1)):
+            raise TimeoutError("other threads of this program keep the ledger busy")
+        try:
+            self.patience = min(Store.patience, max(end - time.monotonic(), 0.1))
+            yield
+        finally:
+            self.patience = Store.patience
+            self._lock.release()
 
     @contextlib.contextmanager
     def reading(self) -> Iterator[Store]:
@@ -187,7 +201,8 @@ class SQLiteStore(Store):
             self._conn, self._process = self._open(), os.getpid()
 
     def _open(self) -> Any:
-        conn = sqlite3.connect(self.name, timeout=30, isolation_level=None, check_same_thread=False)
+        self._waits = 30.0  # the seconds for which this connection waits for a lock that another one holds
+        conn = sqlite3.connect(self.name, timeout=self._waits, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         if self.name != ":memory:":
             _enable_wal(conn)
@@ -200,6 +215,12 @@ class SQLiteStore(Store):
         # When the parent then closes the file, everything that the child records is lost.
         if self.name != ":memory:":
             super()._part()
+
+    def _begin(self, begin: str) -> None:
+        if self._waits != self.patience:
+            self._conn.execute(f"PRAGMA busy_timeout = {int(self.patience * 1000)}")
+            self._waits = self.patience
+        super()._begin(begin)
 
     def execute(self, statement: str, values: Sequence[Any] = ()) -> Any:
         return self._conn.execute(statement, values)
@@ -326,6 +347,8 @@ class PostgresStore(Store):
             raise
 
     def _begin(self, begin: str) -> None:
+        if self.patience != Store.patience:
+            begin = begin.replace("lock_timeout = '30s'", f"lock_timeout = '{int(self.patience * 1000)}ms'")
         if not self._conn.closed:
             try:
                 self._conn.execute(begin)

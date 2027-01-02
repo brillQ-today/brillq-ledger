@@ -6,6 +6,7 @@ import functools
 import hashlib
 import inspect
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -14,11 +15,23 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields
-from decimal import ROUND_CEILING, Decimal, InvalidOperation, localcontext
-from pathlib import Path
+from decimal import MAX_EMAX, ROUND_CEILING, Decimal, InvalidOperation, Overflow, localcontext
 from typing import Any, NamedTuple
 
-from .policy import ALLOW, APPROVE, DENY, Budget, Policy, Request, _currency, to_decimal
+from .policy import (
+    ALLOW,
+    APPROVE,
+    DENY,
+    DIGITS,
+    Budget,
+    Policy,
+    Request,
+    _currency,
+    _seconds,
+    shown,
+    sized,
+    to_decimal,
+)
 from .store import LedgerError, Store, open_store
 
 PENDING = "pending"
@@ -29,12 +42,19 @@ EXECUTING = "executing"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 UNKNOWN = "unknown"
+STATES = (PENDING, APPROVED, REJECTED, EXPIRED, EXECUTING, SUCCEEDED, FAILED, UNKNOWN)
 CAME_TO_NOTHING = (FAILED, REJECTED, EXPIRED)
 GENESIS = "0" * 64
+# The longest name of an agent, an action, a category or a currency, and the longest key of one's own, in characters.
+# PostgreSQL keeps them in an index, whose rows take four such names of four bytes a character and no more. So SQLite
+# takes no more either. A name of a tool with 128 characters, as MCP allows, fits with some words before it.
+NAME, KEY = 150, 500
 # How many seconds a request waits for the end of a running action that it may repeat, before it waits for a person.
 PATIENCE = 10.0
-# The seconds between the attempts to record how a run ended, while the ledger cannot be reached.
+# The seconds between the attempts to record how a run ended, while the ledger cannot be reached, and the seconds after
+# which the last attempt has ended.
 PAUSES = (0.1, 0.3, 1.0, 3.0, 9.0, 17.0)
+RECORDING = 30.0
 
 
 class ActionRejected(LedgerError):
@@ -150,6 +170,9 @@ def _encode(value: Any) -> Any:
     """JSON form of an argument that JSON has no type for; it must be the same every time."""
     if isinstance(value, (set, frozenset)):
         return sorted(value, key=_canonical)
+    if getattr(value, "shape", ()):  # an array of NumPy, a table of pandas
+        raise TypeError(f"an argument of type {type(value).__name__} cannot be recorded: its text leaves out rows and digits, "
+                        "so nobody would see them. Use lists of numbers and texts")
     text = str(value)
     if _ADDRESS.search(text):
         raise TypeError(f"an argument of type {type(value).__name__} cannot be recorded: its text differs "
@@ -186,14 +209,49 @@ def _amount(value: Decimal | float | str | int | None) -> Decimal | None:
     if value is None:
         return None
     try:
-        amount = Decimal(str(value).strip())
-    except InvalidOperation:
-        raise ValueError(f"amount must be a number, got {value!r}") from None
+        amount = value if isinstance(value, Decimal) else Decimal(value) if type(value) is int else Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"amount must be a number, got {shown(value)}") from None
     if not amount.is_finite() or amount < 0:
-        raise ValueError(f"amount must be zero or more, got {value!r}")
-    if -1 < amount.adjusted() < 30 and amount == amount.to_integral_value():
+        raise ValueError(f"amount must be zero or more, got {shown(value)}")
+    if not sized(amount):  # sums of larger ones would not be exact, and one beyond all measure would stop every sum
+        raise ValueError(f"amount must have at most {DIGITS} digits before the point and {DIGITS} after it, got {shown(value)}")
+    if amount.adjusted() > -1 and amount == amount.to_integral_value():
         return Decimal(f"{amount:f}")
     return amount
+
+
+def _check_text(what: str, value: Any, longest: int | None = None, needed: bool = True) -> None:
+    """A text that both stores keep as it is. What one of them refuses is an error in both, before anything is recorded."""
+    if value is None and not needed:
+        return
+    if not isinstance(value, str):
+        raise TypeError(f"{what} must be a text, got {type(value).__name__}: {shown(value)}")
+    if needed and not value.strip():
+        raise ValueError(f"{what} must not be empty")
+    if "\0" in value:
+        raise ValueError(f"{what} must not contain a NUL character, got {shown(value)}")
+    if longest is not None and len(value) > longest:
+        raise ValueError(f"{what} must have at most {longest} characters, got {len(value)}")
+
+
+def _requested(agent: str, action: str, args: Mapping[str, Any] | None, amount: Decimal | float | str | int | None,
+               currency: str | None, category: str | None, priced: bool = False) -> Request:
+    """What is asked for. A name of a wrong type, or one that a store cannot keep, is an error before anything is recorded."""
+    for what, value, needed in (("action", action, True), ("agent", agent, True), ("currency", currency, False), ("category", category, False)):
+        _check_text(what, value, NAME, needed)
+    if args is not None and not (isinstance(args, Mapping) and all(isinstance(name, str) for name in args)):
+        raise TypeError(f"args must be a mapping of names to values, got {type(args).__name__}: {shown(args)}")
+    return Request(agent, action, dict(args or {}), _amount(amount), currency, category, priced)
+
+
+@contextmanager
+def _sums() -> Iterator[None]:
+    """Sums of amounts. A limit is never missed by rounding, and an amount beyond all measure in a file stops no answer."""
+    with localcontext() as context:
+        context.prec, context.rounding, context.Emax = 100, ROUND_CEILING, MAX_EMAX
+        context.traps[Overflow] = False
+        yield
 
 
 def _is_amount(value: Any, amount: Decimal | None) -> bool:
@@ -215,7 +273,7 @@ def _same_numbers(value: Any) -> Any:
     """The value with 40.0 and Decimal("40") written as 40, so that equal requests get equal keys."""
     if isinstance(value, (float, Decimal)):
         number = Decimal(str(value))
-        if not number.is_finite() or number.adjusted() > 30:
+        if not number.is_finite() or not -330 < number.adjusted() <= 30:  # written out, it could be longer than the memory
             return value
         return int(number) if number == number.to_integral_value() else f"{number:f}".rstrip("0")
     if isinstance(value, Mapping):
@@ -225,16 +283,20 @@ def _same_numbers(value: Any) -> Any:
     return value
 
 
+def _recorded(value: Any) -> str:
+    """A value as the ledger records it. Two values are the same when this text is: a tuple and the list of its items are,
+    40 and 40.0 or "40" are not. (It is read back once, because a name that was a number is a text in the record, and
+    then stands at another place.)"""
+    return _canonical(json.loads(_canonical(value)))
+
+
 def _alike(recorded: Any, asked: Any) -> bool:
-    """Is this the recorded value? 40, 40.0 and Decimal("40") are, although JSON keeps the last one as text."""
+    """May this be the recorded value in another form? 40, 40.0, "40" and Decimal("40") may. It makes two requests look
+    alike, so that a person is asked; it never makes them the same."""
     if type(recorded) is type(asked) is str:
         return bool(recorded == asked)
     if _canonical(recorded) == _canonical(asked):
         return True
-    if isinstance(recorded, dict) and isinstance(asked, Mapping):
-        return recorded.keys() == asked.keys() and all(_alike(value, asked[name]) for name, value in recorded.items())
-    if isinstance(recorded, list) and isinstance(asked, (list, tuple)):
-        return len(recorded) == len(asked) and all(map(_alike, recorded, asked))
     if any(isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)) for value in (recorded, asked)):
         return False
     if isinstance(recorded, str) or isinstance(asked, str):
@@ -253,11 +315,17 @@ def _in_common(recorded: Any, asked: Any, counts: Callable[[Any], bool]) -> bool
 
 def in_words(differences: Mapping[str, Sequence[Any]]) -> str:
     """What a request says and what is recorded: ``amount 45 instead of 40``."""
-    def short(value: Any) -> str:
-        text = str(value) if isinstance(value, Decimal) or _is_figure(value) else _canonical(value)
+    def short(value: Any, as_recorded: bool) -> str:
+        text = _canonical(value) if as_recorded or not (isinstance(value, Decimal) or _is_figure(value)) else str(value)
         return text if len(text) <= 60 else text[:57] + "..."
 
-    return ", ".join(f"{name} {short(new)} instead of {short(old)}" for name, (old, new) in differences.items())
+    def told(name: str, old: Any, new: Any) -> str:
+        if _canonical(old) == _canonical(new):  # the two differ all the same: one of them has no argument of this name
+            return f"{name} {_canonical(new)} in one of the two and no {name} in the other"
+        alike = short(old, False) == short(new, False)  # the text "700" in place of the number: only the record shows it
+        return f"{name} {short(new, alike)} instead of {short(old, alike)}"
+
+    return ", ".join(told(name, old, new) for name, (old, new) in differences.items())
 
 
 def asked_in(event: Mapping[str, Any]) -> dict[str, Any]:
@@ -356,29 +424,56 @@ class _Same:
     extra: str | None = None  # the argument that collects the ones without a name
     defaults: Mapping[str, str] = field(default_factory=dict)  # what is recorded for an argument that nobody gives
 
-    def _flat(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        return {**args, **(args.get(self.extra) or {})} if self.extra is not None else dict(args)
+    def by_name(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        """Every argument under its name. What a tool collects under one name (``**more``) stands beside its parameters,
+        never in the place of one: a parameter means itself, whatever a caller names a keyword."""
+        more = args.get(self.extra) if self.extra is not None else None
+        return {**more, **args} if isinstance(more, Mapping) else dict(args)
+
+    def _hidden(self, args: Mapping[str, Any]) -> str:
+        """What a tool has collected under the name of one of its parameters. Only the collection itself shows that."""
+        more = args.get(self.extra) if self.extra is not None else None
+        return _recorded({name: value for name, value in more.items() if name in args} if isinstance(more, Mapping) else more)
 
     def check(self, req: Request) -> None:
         """A misspelt name would compare nothing, so it is an error."""
-        for name in {*self.names} - {"*", "amount", "currency", *self._flat(req.args)}:
+        for name in {*self.names} - {"*", "amount", "currency", *self.by_name(req.args)}:
             raise ValueError(f"must_match names {name!r}, but this request for {req.action} has no such argument")
 
     def differences(self, known: Action, req: Request, everything: bool = False) -> dict[str, tuple[Any, Any]]:
-        """Where a request says something else than the recorded one: what is recorded, and what is asked."""
-        old, new = self._flat(known.args), self._flat(req.args)
+        """Where a request says something else than the recorded one: what is recorded, and what is asked.
+
+        The name of the action is always compared, and so is what ``must_match`` names: the amount as a number, the
+        currency without regard to case, every other argument as the ledger records it. With ``everything``, as before a
+        start, all arguments are compared as they are recorded, and the record as a whole decides: the names only tell
+        where the difference is.
+        """
+        old, new = self.by_name(known.args), self.by_name(req.args)
         own: dict[str, tuple[Any, Any]] = {
             "action": (known.action, req.action), "amount": (known.amount, req.amount),
             "currency": (known.currency, req.currency), "category": (known.category, req.category)}
         equal = {name: _currency(a) == _currency(b) if name == "currency" else a == b for name, (a, b) in own.items()}
-        names = {*own, *old, *new} - {self.extra} if everything or "*" in self.names else {*self.names, *(["action"] if self.names else [])}
-        found: dict[str, tuple[Any, Any]] = {}
-        for name in sorted({{self.amount: "amount", self.currency: "currency"}.get(name, name) for name in names}):
-            if not equal.get(name, True):
-                found[name] = own[name]
-            elif name not in (self.amount, self.currency) and not _alike(old.get(name), new.get(name)):
+
+        def repeats(name: str) -> bool:
+            """Does an argument only say the amount or the currency of its request once more?"""
+            said = old.get(name), new.get(name)
+            return name in (self.amount, self.currency) or (name == "amount" and all(map(_is_amount, said, own[name]))) or (
+                name == "currency" and all(isinstance(a, str) and _currency(a) == _currency(b) for a, b in zip(said, own[name], strict=True)))
+
+        found = {} if equal["action"] else {"action": own["action"]}
+        whole = everything or "*" in self.names
+        for name in {*own, *old, *new} if whole else self.names:
+            said = {self.amount: "amount", self.currency: "currency"}.get(name, name)
+            if not equal.get(said, True):
+                found[said] = own[said]
+            elif (name in old or name in new) and (everything or not repeats(name)) and (
+                    name not in old or name not in new or _recorded(old[name]) != _recorded(new[name])):
                 found[name] = (old.get(name), new.get(name))
-        return found
+        if whole and self.extra in found and self._hidden(known.args) == self._hidden(req.args):
+            del found[self.extra]  # every part of the collection that differs is told under its own name
+        if everything and not found and _recorded(known.args) != _recorded(req.args):
+            found["arguments"] = (known.args, req.args)  # the same values under the same names, at other places
+        return dict(sorted(found.items()))
 
     def like(self, known: Any, req: Request, closely: bool = False) -> bool:
         """May the request be the one in this row in other words? It may with the same amount in the same currency. Where
@@ -396,7 +491,7 @@ class _Same:
             return not money or not (_says_little(value) or (self.amount is None and _is_amount(value, req.amount))
                                      or (self.currency is None and isinstance(value, str) and _currency(value) in currencies))
 
-        old, new = self._flat(json.loads(known["args"])), self._flat(req.args)
+        old, new = self.by_name(json.loads(known["args"])), self.by_name(req.args)
         return any(name in new and name not in again and _in_common(value, new[name], counts) and _canonical(value) != self.defaults.get(name)
                    for name, value in old.items())
 
@@ -453,26 +548,39 @@ class Ledger:
     """Records every action an agent wants to take, decides it, runs it at most once, audits it.
 
     ``path`` is a SQLite file (or ``":memory:"``), shared by the processes of one machine, or the address of a PostgreSQL
-    database that several machines share: ``"postgresql://user@host/database"``. ``policy`` decides which actions run on
-    their own, which wait for a person and which are refused, and holds the spending limits.
+    database that several machines share: ``"postgresql://user@host/database"``. It is a ``str`` or an ``os.PathLike``;
+    anything else, such as the ``None`` of a setting that nobody has set, is a ``TypeError``. ``policy`` decides which
+    actions run on their own, which wait for a person and which are refused, and holds the spending limits.
     """
 
     def __init__(
         self,
-        path: str | Path = ":memory:",
+        path: str | os.PathLike[str] = ":memory:",
         policy: Policy | None = None,
         *,
         clock: Callable[[], float] = time.time,
         lease: float = 300.0,
     ) -> None:
-        self._store = open_store(str(path))
+        place = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
+        if not isinstance(place, str):
+            raise TypeError("a ledger is kept in a file or at an address: path must be a str or an os.PathLike, "
+                            f"got {type(path).__name__}: {shown(path)}")
+        if policy is not None and not isinstance(policy, Policy):
+            raise TypeError(f"policy must be a Policy, got {type(policy).__name__}: {shown(policy)}")
+        if not callable(clock):
+            raise TypeError(f"clock must be a function that returns the seconds since 1970, got {type(clock).__name__}: {shown(clock)}")
+        _seconds("lease", lease)
+        # A policy may have been changed after it was made. It is checked once more before it is stored.
+        text = None if policy is None else json.dumps(Policy.from_dict(policy.to_dict()).to_dict())
+        self._store = open_store(place)
         self.path = self._store.name
         self.clock = clock
         self.lease = lease
         self._here = threading.local()
         self.policy = policy or self._stored_policy() or Policy()
-        if policy is not None:
-            self._store_policy(policy)
+        if text is not None:
+            with self._tx() as (db, _):
+                db.execute("INSERT INTO meta(key, value) VALUES ('policy', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", (text,))
 
     # ------------------------------------------------------------------ plumbing
 
@@ -490,11 +598,6 @@ class Ledger:
         """A transaction that writes, and its time: everything in it happens at the same moment."""
         with self._store.writing() as db:
             yield db, float(self.clock())
-
-    def _store_policy(self, policy: Policy) -> None:
-        with self._tx() as (db, _):
-            db.execute("INSERT INTO meta(key, value) VALUES ('policy', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                       (json.dumps(policy.to_dict()),))
 
     def _stored_policy(self) -> Policy | None:
         with self._store.reading() as db:
@@ -522,11 +625,11 @@ class Ledger:
     def _load(self, db: Store, action_id: str) -> Action:
         """The action with this id, or the one with this key. An id goes first: an agent may use the id of an action that
         waits for a person as the key of another one, and the yes of the person must not go there."""
-        for name in ("id", "key"):
+        for name in ("id", "key") if isinstance(action_id, str) and "\0" not in action_id else ():
             row = db.execute(f"SELECT {COLUMNS} FROM actions WHERE {name} = ?", (action_id,)).fetchone()
             if row is not None:
                 return _row_to_action(row)
-        raise LedgerError(f"no action with id {action_id}")
+        raise LedgerError(f"no action with id {action_id if isinstance(action_id, str) else shown(action_id)}")
 
     def _set(self, db: Store, action_id: str, **values: Any) -> None:
         names = ", ".join(f"{name} = ?" for name in values)
@@ -553,18 +656,18 @@ class Ledger:
 
     def _usage(self, db: Store, now: float, budget: Budget) -> _Use:
         """What ran in the period that holds this moment, and all that is open, whenever it was asked for: it may still run
-        in this period. So at every moment the two together say what the period can come to."""
-        about = "budget_state, agent, action, category, currency, amount"
+        in this period. So at every moment the two together say what the period can come to. Money is added up only for
+        a budget that names its currency: no sum holds amounts of two currencies."""
+        about, adds = "budget_state, agent, action, category, currency, amount", _currency(budget.currency) is not None
         rows = db.execute(f"SELECT {about}, COUNT(*) AS n FROM actions WHERE budget_state = 'reserved' "
                           f"OR budget_state = 'spent' AND finished_at >= ? GROUP BY {about}", (max(budget.period_start(now), -1e300),)).fetchall()
         money, count = {"spent": Decimal(0), "reserved": Decimal(0)}, {"spent": 0, "reserved": 0}
-        with localcontext() as context:
-            context.prec, context.rounding = 100, ROUND_CEILING  # a limit is never missed by rounding
+        with _sums():
             for row in rows:
-                amount = None if row["amount"] is None else Decimal(row["amount"])
-                if budget.applies(Request(row["agent"], row["action"], {}, amount, row["currency"], row["category"])):
+                if budget.applies(Request(row["agent"], row["action"], {}, None, row["currency"], row["category"])):
                     count[row["budget_state"]] += row["n"]
-                    money[row["budget_state"]] += (amount or 0) * row["n"]
+                    if adds and row["amount"] is not None:
+                        money[row["budget_state"]] += Decimal(row["amount"]) * row["n"]
         return _Use(money["spent"], count["spent"], money["reserved"], count["reserved"])
 
     def _exceeded(self, db: Store, now: float, req: Request) -> list[Budget]:
@@ -573,8 +676,7 @@ class Ledger:
             if not budget.applies(req):
                 continue
             use = self._usage(db, now, budget)
-            with localcontext() as context:
-                context.prec, context.rounding = 100, ROUND_CEILING
+            with _sums():
                 limit = to_decimal(budget.limit)
                 money = limit is not None and req.amount is not None and use.spent + use.reserved + req.amount > limit
             if money or (budget.max_count is not None and use.done + use.open + 1 > budget.max_count):
@@ -586,19 +688,20 @@ class Ledger:
 
         ``spent`` and ``count`` tell what ran in the period. ``reserved`` and ``reserved_count`` tell what is still open,
         whenever it was asked for: approved, running, or with an unknown outcome. ``left`` and ``left_count`` remain.
+        The amounts are in the ``currency`` of the budget. A budget that names none only counts actions: its ``spent``
+        and ``reserved`` are ``None``, because amounts of different currencies are never added up.
         """
         out = []
         with self._store.reading() as db:
             now = float(self.clock())
             for budget in self.policy.budgets:
-                use, limit = self._usage(db, now, budget), to_decimal(budget.limit)
-                with localcontext() as context:
-                    context.prec = 100
+                use, limit, adds = self._usage(db, now, budget), to_decimal(budget.limit), _currency(budget.currency) is not None
+                with _sums():
                     left = None if limit is None else max(limit - use.spent - use.reserved, Decimal(0))
                 out.append({
                     "budget": budget.label(), "period": budget.period, "timezone": budget.timezone, "currency": budget.currency,
-                    "limit": None if limit is None else str(limit), "spent": str(use.spent), "reserved": str(use.reserved),
-                    "left": None if left is None else str(left),
+                    "limit": None if limit is None else str(limit), "spent": str(use.spent) if adds else None,
+                    "reserved": str(use.reserved) if adds else None, "left": None if left is None else str(left),
                     "max_count": budget.max_count, "count": use.done, "reserved_count": use.open,
                     "left_count": None if budget.max_count is None else max(budget.max_count - use.done - use.open, 0),
                 })
@@ -609,9 +712,13 @@ class Ledger:
     @staticmethod
     def make_key(agent: str, action: str, args: Mapping[str, Any], amount: Decimal | float | str | int | None = None,
                  currency: str | None = None) -> str:
-        """The key of a request. Equal numbers give equal keys, whether written as 40, 40.0 or Decimal("40")."""
-        parts = [agent, action, args, _amount(amount), currency]
-        return hashlib.sha256(_canonical(_same_numbers(parts)).encode("utf-8")).hexdigest()[:32]
+        """The key of a request. Equal numbers give equal keys, whether written as 40, 40.0 or Decimal("40"). The text "40"
+        is not a number."""
+        try:
+            parts = _recorded(_same_numbers([agent, action, args, _amount(amount), currency]))
+        except RecursionError:
+            raise ValueError("an argument is nested too deeply to be recorded, or it contains itself") from None
+        return hashlib.sha256(parts.encode("utf-8")).hexdigest()[:32]
 
     def propose(
         self,
@@ -635,7 +742,11 @@ class Ledger:
         ``must_match`` names the data that have to be the recorded ones when a
         key comes again: arguments, ``"amount"``, ``"currency"``, or ``"*"``
         for everything but the agent. Otherwise :class:`KeyConflict` is raised
-        and noted in the history.
+        and noted in the history. Under a key of your own the action has to
+        be the recorded one in any case. An argument is the recorded one
+        when the ledger records the same text for it: a tuple and the list of
+        its items are the same, 40 and 40.0 or ``"40"`` are not. The amount is
+        compared as a number, the currency without regard to case.
 
         ``idempotent`` says that the service behind the tool removes duplicates
         by the key of the action: ``True``, or the number of seconds for which
@@ -648,8 +759,7 @@ class Ledger:
         repeats back as well (``hold_repeats_within``). Two requests that both
         have a key of their own are never taken for each other.
         """
-        req = Request(agent, action, dict(args or {}), _amount(amount), currency, category)
-        return self._ask(req, key, idempotent, _Same(_names(must_match)))
+        return self._ask(_requested(agent, action, args, amount, currency, category), key, idempotent, _Same(_names(must_match)))
 
     def _ask(self, req: Request, key: str | None, idempotent: bool | float, same: _Same, *, start: bool = False,
              replaces: bool = False, retry_failed: bool = False) -> Action:
@@ -661,8 +771,10 @@ class Ledger:
         and a program that dies leaves no action behind that was allowed and never started.
         """
         same.check(req)
+        _check_text("key", key, KEY, needed=False)
         memory, own = _memory(idempotent), bool(key)
-        name = key or self.make_key(req.agent, req.action, req.args, req.amount, req.currency)
+        name = self.make_key(req.agent, req.action, req.args, req.amount, req.currency)  # also an error for what cannot be recorded
+        name = key or name
 
         def decide(db: Store, now: float, patient: bool) -> tuple[Action, LedgerError | None]:
             line = [self._expire(db, now, a.id) if self._overdue(a, now) else a for a in self._line(db, name)[:None if replaces else 1]]
@@ -852,6 +964,8 @@ class Ledger:
 
     def approve(self, action_id: str, by: str, note: str = "", *, override_budget: bool = False) -> Action:
         """A person approves a pending action. Budgets are checked again at this moment."""
+        _check_text("by", by)
+        _check_text("note", note, needed=False)
         with self._tx() as (db, now):
             action = self._load(db, action_id)
             overdue = self._overdue(action, now)
@@ -879,6 +993,8 @@ class Ledger:
 
     def reject(self, action_id: str, by: str, reason: str = "") -> Action:
         """A person refuses a pending action, or takes back an approved one that has not run. Its room in the budgets is free again."""
+        _check_text("by", by)
+        _check_text("reason", reason, needed=False)
         with self._tx() as (db, now):
             action = self._load(db, action_id)
             if action.status not in (PENDING, APPROVED):
@@ -1030,16 +1146,19 @@ class Ledger:
 
     def _tell(self, run: Action, outcome: str, error: str | None, result: str | None = None) -> Action:
         """Record an outcome that is certain. The ledger may be out of reach for a moment, and that must not turn a payment
-        that was made into one that nobody knows about."""
-        pauses = iter(PAUSES)
+        that was made into one that nobody knows about. All attempts together have one deadline: none waits beyond it for
+        others who write."""
+        pauses, end = iter(PAUSES), time.monotonic() + RECORDING
         while True:
             try:
-                return self._finish(run, outcome, error, result)
+                with self._store.hurried(end):
+                    return self._finish(run, outcome, error, result)
             except Exception as problem:
-                pause = None if isinstance(problem, LedgerError) else next(pauses, None)  # a ledger that was closed stays closed
+                left = end - time.monotonic()
+                pause = None if isinstance(problem, LedgerError) or left <= 0 else next(pauses, None)  # a ledger that was closed stays closed
                 if pause is None:
                     raise NotRecorded(run, outcome, None if result is None else json.loads(result), problem) from problem
-                time.sleep(pause)
+                time.sleep(min(pause, left))
 
     def _finish(self, run: Action, outcome: str, error: str | None, result: str | None = None) -> Action:
         """Record how a run ended, unless a later run or a person has settled the action in the meantime.
@@ -1096,6 +1215,8 @@ class Ledger:
         """
         if outcome not in (SUCCEEDED, FAILED):
             raise ValueError("outcome must be 'succeeded' or 'failed'")
+        _check_text("by", by)
+        _check_text("note", note, needed=False)
         with self._tx() as (db, now):
             action = self._load(db, action_id)
             if action.status not in (UNKNOWN, EXECUTING):
@@ -1108,11 +1229,16 @@ class Ledger:
             return self._load(db, action.id)
 
     def recover(self) -> list[Action]:
-        """After a crash: actions left executing past their lease become ``unknown``."""
+        """Every action whose outcome nobody knows, oldest first. Look here after a crash.
+
+        An action that was left ``executing`` past its lease becomes ``unknown``: look it up at the service and record the
+        truth with :meth:`resolve`. One whose lease has not ended stays ``executing``. It still runs, or its process has
+        died, and ``lease_until`` says from when on it is ``unknown`` as well.
+        """
         with self._tx() as (db, now):
-            rows = db.execute(f"SELECT {COLUMNS} FROM actions WHERE status = ? AND lease_until <= ? ORDER BY created_at, rowid",
-                              (EXECUTING, now)).fetchall()
-            return [self._interrupt(db, now, _row_to_action(row)) for row in rows]
+            rows = db.execute(f"SELECT {COLUMNS} FROM actions WHERE status IN (?, ?) ORDER BY created_at, rowid", (EXECUTING, UNKNOWN)).fetchall()
+            return [self._interrupt(db, now, action) if action.status == EXECUTING and self._lease_over(action, now) else action
+                    for action in map(_row_to_action, rows)]
 
     def run(
         self,
@@ -1132,12 +1258,12 @@ class Ledger:
     ) -> Any:
         """Propose and, if allowed, execute in one call. Raises ApprovalRequired or ActionRejected otherwise.
 
-        Under a key of your own the action starts only with the recorded data. The other options are those of :meth:`propose`
-        and :meth:`execute`.
+        Under a key of your own the action starts only with the recorded data, and a key that is recorded for another
+        action raises :class:`KeyConflict`. The other options are those of :meth:`propose` and :meth:`execute`.
         """
         _takes_action(executor)
         certain = _certain(no_effect)
-        req = Request(agent, action, dict(args or {}), _amount(amount), currency, category)
+        req = _requested(agent, action, args, amount, currency, category)
         taken = self._ask(req, key, idempotent, _Same(_names(must_match)), start=True, retry_failed=retry_failed)
         return self._perform(taken, executor, certain)
 
@@ -1170,13 +1296,23 @@ class Ledger:
         """Decorator for a tool function: every call goes through the ledger.
 
         ``amount``, ``currency`` and ``key`` name an argument of the tool (or
-        are functions of its arguments). ``key`` says which calls are the same
-        request: with ``key="invoice"`` an invoice is paid once, whatever the
-        other arguments say and whichever agent asks. A request that failed or
-        was refused may come again with other arguments and is then decided
-        anew. Without a key, or when it gives nothing, every argument counts.
-        When a rule or budget for this tool looks at an amount or a currency,
-        leaving it out raises ``ValueError``.
+        are functions of its arguments); a ``currency`` that is no parameter
+        of the tool is the currency itself, such as ``"EUR"``. Where a tool
+        collects keywords (``**more``), all three may name a keyword. There
+        only a currency in capitals is the currency itself, and a call with a
+        keyword of that name is a ``ValueError``. A name that is both a
+        parameter and a keyword means the parameter.
+
+        ``key`` says which calls are the same request: with ``key="invoice"``
+        an invoice is paid once, whatever the other arguments say and
+        whichever agent asks. The name of the tool is part of the key, so two
+        tools never share one. A request that failed or was refused may come
+        again with other arguments and is then decided anew. Without a key,
+        or when it gives nothing, every argument counts. When a rule or budget
+        for this tool looks at an amount or a currency, leaving it out raises
+        ``ValueError``. With ``amount`` a call that names none is one that
+        has forgotten it: it waits for a person where any budget or rule,
+        also one for every action, looks at the amount.
 
         ``must_match`` names the arguments that have to be the recorded ones
         when a key comes again, for example ``("supplier", "amount",
@@ -1208,19 +1344,23 @@ class Ledger:
                 return amount(values)
             return values.get(amount) if isinstance(amount, str) else None
 
-        def pick_currency(values: dict[str, Any]) -> Any:
+        def pick_currency(values: dict[str, Any], fixed: bool) -> Any:
             if callable(currency):
                 return currency(values)
-            return values.get(currency, currency) if isinstance(currency, str) else None
+            return currency if fixed or currency is None else values.get(currency)
 
         def pick_key(values: dict[str, Any]) -> Any:
             return key(values) if callable(key) else values.get(key) if key is not None else None
 
         certain = _certain(no_effect)
+        for what, how in (("amount", amount), ("currency", currency), ("key", key)):
+            if how is not None and not isinstance(how, str) and not callable(how):
+                raise TypeError(f"{what} must be the name of an argument or a function of the arguments, got {type(how).__name__}: {shown(how)}")
 
         def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
             name = action or fn.__name__
             _refuse_async(fn)
+            _requested(agent, name, None, None, None, category)  # what is wrong here is wrong before the first call
             signature = inspect.signature(fn)
             extra = next((p.name for p in signature.parameters.values() if p.kind is p.VAR_KEYWORD), None)
             for what, argument in (("amount", amount), ("key", key)):
@@ -1235,17 +1375,21 @@ class Ledger:
                     raise ValueError("must_match needs a key: without one, a call with other data is another request")
                 if argument not in known and extra is None:
                     raise ValueError(f"{name} has no argument {argument!r} that must match")
-            sources = [how if isinstance(how, str) and (how in signature.parameters or extra is not None) else None
-                       for how in (amount, currency)]
-            same = _Same(_names(must_match), sources[0], sources[1], extra, _defaults(signature))
+            # The currency itself, and not where to find it.
+            fixed = isinstance(currency, str) and currency not in signature.parameters and (extra is None or currency == currency.upper())
+            same = _Same(_names(must_match), amount if isinstance(amount, str) else None, currency if isinstance(currency, str) and not fixed else None,
+                         extra, _defaults(signature))
 
             @functools.wraps(fn)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
                 bound = signature.bind(*args, **kwargs)
                 bound.apply_defaults()
                 recorded = dict(bound.arguments)
-                values = {**recorded, **recorded[extra]} if extra is not None else recorded
-                req = Request(agent, name, recorded, _amount(pick_amount(values)), pick_currency(values), category)
+                values = same.by_name(recorded)
+                if fixed and currency in values:
+                    raise ValueError(f"{name} is guarded with the currency {currency!r}, and this call has a keyword of that name. To take "
+                                     f"the currency from it, give guard() a function: currency=lambda values: values[{currency!r}]")
+                req = _requested(agent, name, recorded, pick_amount(values), pick_currency(values, fixed), category, priced=amount is not None)
                 about = pick_key(values)
                 own = None if about is None or about == "" else self.make_key("", name, {"key": about})
                 taken = self._ask(req, own, idempotent, same, start=True, replaces=own is not None, retry_failed=retry_failed)
@@ -1263,6 +1407,7 @@ class Ledger:
 
     def ids(self, start: str) -> list[str]:
         """The ids that begin with these characters, for people who do not want to type a whole one."""
+        _check_text("the beginning of an id", start)
         with self._store.reading() as db:
             return [row["id"] for row in db.execute("SELECT id FROM actions WHERE substr(id, 1, ?) = ?", (len(start), start)).fetchall()]
 
@@ -1273,7 +1418,12 @@ class Ledger:
 
     def history(self, *, agent: str | None = None, status: str | None = None, limit: int = 100,
                 oldest_first: bool = False) -> list[Action]:
-        """The latest actions, newest first. A negative ``limit`` means all of them."""
+        """The latest actions, newest first. A negative ``limit`` means all of them. ``status`` is one of the eight states."""
+        _check_text("agent", agent, needed=False)
+        if status is not None and status not in STATES:
+            raise ValueError(f"status must be one of {', '.join(STATES)}, got {shown(status)}")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError(f"limit must be a whole number, got {type(limit).__name__}: {shown(limit)}")
         query = f"SELECT {COLUMNS} FROM actions WHERE 1 = 1"
         params: list[Any] = []
         if agent:
@@ -1286,7 +1436,7 @@ class Ledger:
         query += f" ORDER BY created_at {order}, rowid {order}"
         if limit >= 0:
             query += " LIMIT ?"
-            params.append(limit)
+            params.append(min(limit, 2**62))  # more than a store can count means all as well
         with self._store.reading() as db:
             return [_row_to_action(row) for row in db.execute(query, params).fetchall()]
 
