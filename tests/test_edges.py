@@ -383,6 +383,7 @@ def test_a_whole_number_beyond_all_measure_is_refused_without_the_c_library_for_
     """Some builds of Python come without it, and the one written in Python converts no number of thousands of digits."""
     program = """
 import sys
+sys.modules.pop("decimal", None)  # what measures the tests may have loaded it
 sys.modules["_decimal"] = None
 from decimal import Decimal
 from brillq_ledger import Budget, Ledger, Policy, Rule
