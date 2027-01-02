@@ -225,12 +225,12 @@ pay_part("INV-1042", 2, "acme", 150)    # KeyConflict: amount 150 instead of 100
 
 ```bash
 brillq-ledger --db ledger.db pending
-brillq-ledger --db ledger.db show 3f2a...
-brillq-ledger --db ledger.db approve 3f2a... --by anna --note "known supplier"
-brillq-ledger --db ledger.db reject 3f2a... --by anna --reason "duplicate invoice"
+brillq-ledger --db ledger.db show 3f2a91c0
+brillq-ledger --db ledger.db approve 3f2a91c0 --by anna --note "known supplier"
+brillq-ledger --db ledger.db reject 3f2a91c0 --by anna --reason "duplicate invoice"
 ```
 
-Approval checks the budgets again at that moment; `--override-budget` allows an exception and records it. Pending actions expire after `approval_ttl` (24 hours by default).
+The first eight characters of an id are enough. Approval checks the budgets again at that moment; `--override-budget` allows an exception and records it. Pending actions expire after `approval_ttl` (24 hours by default).
 
 Approved actions run when the agent calls the tool again, or from a worker:
 
@@ -257,8 +257,8 @@ brillq-ledger --db ledger.db budgets
 A connection can break after the bank has paid. So an exception says nothing about the money, and neither does a crash, a timeout or Ctrl+C: the outcome is `unknown`, the call raises `InDoubt`, the amount stays reserved, and the same request does not run again, unless the service [recognises its key](#exactly-once-and-the-service-behind-the-tool). A person checks and records the truth:
 
 ```bash
-brillq-ledger --db ledger.db recover
-brillq-ledger --db ledger.db resolve 3f2a... --outcome succeeded --by anna --note "seen on the statement"
+brillq-ledger --db ledger.db recover     # every action whose outcome is not known, also after a crash
+brillq-ledger --db ledger.db resolve 3f2a91c0 --outcome succeeded --by anna --note "seen on the statement"
 ```
 
 After `--outcome failed` the same request may run again.
@@ -288,7 +288,7 @@ The ledger starts an action once. Whether the bank, the mail server or the shop 
 | The service … | What you get | What you do |
 |---|---|---|
 | **recognises a key that comes again**, as many payment services do | exactly once, without a person | hand over `ledger.running.key` and set `idempotent=True`, or the number of seconds for which the service remembers a key |
-| **can be asked** what it has done | exactly once, and your code decides | call `recover()`, look up every action of `history(status="unknown")` there and settle it with `resolve()` |
+| **can be asked** what it has done | exactly once, and your code decides | call `recover()`, look up every action of `history(status="unknown", limit=-1)` there and settle it with `resolve()` |
 | **can do neither** | at most once; when an answer is missing, a person decides | leave `idempotent` out; the person uses `recover` and `resolve` |
 
 It holds under these conditions:

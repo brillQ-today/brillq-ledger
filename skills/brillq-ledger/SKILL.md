@@ -34,7 +34,7 @@ compatibility: Requires Python 3.10+ and the brillq-ledger package (pip install 
    - it recognises the key: hand over `ledger.running.key` inside the tool (`action.key` in an executor) and set `idempotent=True`, or the number of seconds for which it remembers a key;
    - it does not: leave `idempotent` out.
    In both cases give the call a timeout shorter than the lease (300 seconds).
-   After a crash and after every exception that `no_effect` does not name, the outcome is unknown. Then the same call runs again with `idempotent`, and raises `InDoubt` without it. Another call of the tool with the same amount waits for a person. The person looks into the service and records the truth: `brillq-ledger --db ledger.db resolve ID --outcome succeeded --by NAME`, or `--outcome failed`.
+   After a crash and after every exception that `no_effect` does not name, the outcome is unknown. Then the same call runs again with `idempotent`, and raises `InDoubt` without it. Another call of the tool with the same amount waits for a person. The person sees with `brillq-ledger --db ledger.db recover` what is in doubt, looks into the service and records the truth: `brillq-ledger --db ledger.db resolve ID --outcome succeeded --by NAME`, or `--outcome failed`.
    After an exception that `no_effect` names, the same call raises `InvalidState` with the reason; set `retry_failed=True` when such a failure can pass and the call may run again.
 6. Run `ledger.drain(handlers)` in a worker, or let the agent call the tool again after approval. `drain` takes `no_effect` as well.
 7. One machine: `Ledger("ledger.db", policy)`, a file on a local disk. Several machines: `Ledger("postgresql://user@host/database", policy)` with the extra `brillq-ledger[postgres]`.

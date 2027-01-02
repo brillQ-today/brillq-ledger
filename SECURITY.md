@@ -18,6 +18,7 @@ The `main` branch and the latest release.
 
 - an action that runs twice for the same key, also after a crash, after a lost answer, or from several processes or machines;
 - an action that runs without the approval that the policy asks for, after a rejection or an expiry, or with another tool, amount, currency or other arguments than the approved ones;
+- a decision of a person that reaches another action than the one whose id they gave, also when an agent uses this id as a key;
 - a request with other data than the recorded ones that is not refused although `must_match` names these data;
 - spending that goes past a budget, also when the day changes between the approval and the payment;
 - a recorded event that is edited, removed or put in another order while `verify` still reports an intact history (other than by the rewriting of the whole chain described below);

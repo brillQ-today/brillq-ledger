@@ -3,10 +3,12 @@ import io
 import json
 import multiprocessing
 import os
+import re
 import sqlite3
 import sys
 import threading
 import time
+import types
 from decimal import Decimal, localcontext
 
 import pytest
@@ -35,6 +37,7 @@ from brillq_ledger import (
     Request,
     Rule,
 )
+from brillq_ledger import ledger as ledger_module
 from brillq_ledger.cli import main
 
 DAY = 24 * 3600
@@ -1035,8 +1038,11 @@ def test_cli_decisions_and_json(tmp_path, capsys):
     ledger.close()
 
     assert main(["--db", db, "recover"]) == 0
-    assert "nothing to show" in capsys.readouterr().out
+    assert re.fullmatch(rf"{lost.id}  unknown    agent: go 3  \(.*\)  no answer\n", capsys.readouterr().out)
     assert main(["--db", db, "resolve", lost.id, "--outcome", "succeeded", "--by", "anna"]) == 0
+    capsys.readouterr()
+    assert main(["--db", db, "recover"]) == 0
+    assert capsys.readouterr().out == "nothing to show\n"
     assert main(["--db", db, "show", lost.id]) == 0
     out = capsys.readouterr().out
     assert "succeeded" in out and "error: no answer" in out and "runs: 1" in out and "resolved" in out
@@ -1055,6 +1061,55 @@ def test_cli_decisions_and_json(tmp_path, capsys):
     assert waiting.id in capsys.readouterr().out
     assert main(["--db", db, "reject", waiting.id, "--by", "anna"]) == 1
     assert "cannot be rejected" in capsys.readouterr().err
+
+
+def test_an_id_means_the_action_with_this_id_and_never_one_with_the_same_key(tmp_path, capsys):
+    """An agent knows the id of an action that waits for a person. It asks for another one and gives that id as its key."""
+    path = tmp_path / "ledger.db"
+    with Ledger(path) as ledger:
+        shown = ledger.propose("pay", {"to": "acme"}, amount=1, currency="EUR")
+        keys = [shown.id, shown.id[:8]]
+        for key in keys:
+            ledger.propose("pay", {"to": "eve"}, amount=9000, currency="EUR", key=key)
+        with ledger._tx() as (db, _):
+            ledger._set(db, shown.id, reason="written again")  # in PostgreSQL the row now stands behind the others
+        assert ledger.get(shown.id).args == {"to": "acme"} and [event["action_id"] for event in ledger.events(shown.id)] == [shown.id]
+        assert ledger.get(keys[1]).args == {"to": "eve"}  # a key is good for finding an action as long as it is no id
+    assert main(["--db", str(path), "approve", shown.id[:8], "--by", "anna"]) == 0
+    assert capsys.readouterr().out.startswith(f"{shown.id}  approved   agent: pay 1 EUR")
+    with Ledger(path) as ledger:
+        assert [(action.args["to"], action.status) for action in ledger.history(oldest_first=True)] == [("acme", APPROVED), ("eve", PENDING), ("eve", PENDING)]
+        assert ledger.execute(shown.id, lambda action: action.args["to"]) == "acme"
+        assert ledger.reject(ledger.pending()[0].id, "anna").args == {"to": "eve"}
+
+
+def test_cli_takes_the_first_characters_of_an_id(tmp_path, capsys, monkeypatch):
+    path, ids = str(tmp_path / "ledger.db"), iter(["0123456789" + "a" * 22, "0123456780" + "b" * 22, "c" * 32])
+    with Ledger(path) as ledger, monkeypatch.context() as patched:
+        patched.setattr(ledger_module.uuid, "uuid4", lambda: types.SimpleNamespace(hex=next(ids)))
+        for to in "abc":
+            ledger.propose("send", {"to": to}, key=f"order {to}")
+    for typed, said in (("0123456789", '"to": "a"'), ("c" * 8, '"to": "c"'), ("order b", '"to": "b"')):
+        assert main(["--db", path, "show", typed]) == 0
+        assert said in capsys.readouterr().out
+    for typed, why in (("0123456", "0123456 is too short for an id: give its first 8 characters or more"), ("01234567", "2 actions have an id that begins with 01234567: give more of it"),
+                       ("d" * 8, "no action with id dddddddd"), ("dd", "no action with id dd"), ("order d", "no action with id order d")):
+        assert main(["--db", path, "approve", typed, "--by", "anna"]) == 1
+        assert capsys.readouterr().err == f"brillq-ledger: {why}\n"
+
+
+def test_cli_options_stand_before_the_command_or_after_it(tmp_path, capsys):
+    path = str(tmp_path / "ledger.db")
+    with Ledger(path, Policy(rules=[Rule("allow")])) as ledger:
+        ledger.run("go", {}, lambda action: 1)
+    for arguments in (["--db", path, "--json", "history"], ["history", "--db", path, "--json"], ["--db", "elsewhere.db", "history", "--json", "--db", path]):
+        assert main(arguments) == 0
+        assert [action["action"] for action in json.loads(capsys.readouterr().out)] == ["go"]
+    assert main(["verify", "--db", path, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out).keys() == {"ok", "message"}
+    with pytest.raises(SystemExit) as stop:
+        main(["history", "--db", path, "--status", "succeded"])
+    assert stop.value.code == 2 and "succeeded" in capsys.readouterr().err
 
 
 def test_cli_json_survives_an_output_without_unicode(tmp_path, monkeypatch):

@@ -520,10 +520,13 @@ class Ledger:
         db.execute(f"INSERT INTO {table}({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
 
     def _load(self, db: Store, action_id: str) -> Action:
-        row = db.execute(f"SELECT {COLUMNS} FROM actions WHERE id = ? OR key = ?", (action_id, action_id)).fetchone()
-        if row is None:
-            raise LedgerError(f"no action with id {action_id}")
-        return _row_to_action(row)
+        """The action with this id, or the one with this key. An id goes first: an agent may use the id of an action that
+        waits for a person as the key of another one, and the yes of the person must not go there."""
+        for name in ("id", "key"):
+            row = db.execute(f"SELECT {COLUMNS} FROM actions WHERE {name} = ?", (action_id,)).fetchone()
+            if row is not None:
+                return _row_to_action(row)
+        raise LedgerError(f"no action with id {action_id}")
 
     def _set(self, db: Store, action_id: str, **values: Any) -> None:
         names = ", ".join(f"{name} = ?" for name in values)
@@ -888,8 +891,8 @@ class Ledger:
     def expire(self) -> list[Action]:
         """Mark pending actions whose approval deadline passed as expired."""
         with self._tx() as (db, now):
-            rows = db.execute("SELECT id FROM actions WHERE status = ? AND expires_at IS NOT NULL AND expires_at < ?",
-                              (PENDING, now)).fetchall()
+            rows = db.execute("SELECT id FROM actions WHERE status = ? AND expires_at IS NOT NULL AND expires_at < ? "
+                              "ORDER BY created_at, rowid", (PENDING, now)).fetchall()
             return [self._expire(db, now, row["id"]) for row in rows]
 
     # ------------------------------------------------------------------ executing
@@ -1107,7 +1110,8 @@ class Ledger:
     def recover(self) -> list[Action]:
         """After a crash: actions left executing past their lease become ``unknown``."""
         with self._tx() as (db, now):
-            rows = db.execute(f"SELECT {COLUMNS} FROM actions WHERE status = ? AND lease_until <= ?", (EXECUTING, now)).fetchall()
+            rows = db.execute(f"SELECT {COLUMNS} FROM actions WHERE status = ? AND lease_until <= ? ORDER BY created_at, rowid",
+                              (EXECUTING, now)).fetchall()
             return [self._interrupt(db, now, _row_to_action(row)) for row in rows]
 
     def run(
@@ -1256,6 +1260,11 @@ class Ledger:
     def get(self, action_id: str) -> Action:
         with self._store.reading() as db:
             return self._load(db, action_id)
+
+    def ids(self, start: str) -> list[str]:
+        """The ids that begin with these characters, for people who do not want to type a whole one."""
+        with self._store.reading() as db:
+            return [row["id"] for row in db.execute("SELECT id FROM actions WHERE substr(id, 1, ?) = ?", (len(start), start)).fetchall()]
 
     def pending(self) -> list[Action]:
         """Every action that waits for a person, oldest first. Overdue ones are marked expired."""
