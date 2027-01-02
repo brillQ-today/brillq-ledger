@@ -1321,4 +1321,4 @@ class Ledger:
         for action_id in last:
             if action_id not in actions:
                 return False, f"action {action_id} is missing"
-        return True, f"{len(events)} events, chain intact, head {prev[:16]}"
+        return True, f"{len(events)} event{'s' * (len(events) != 1)}, chain intact, head {prev[:16]}"

@@ -60,7 +60,7 @@ def _use(row: Mapping[str, Any]) -> str:
     if row["limit"] is not None:
         parts.append(f"{row['spent']} spent, {row['reserved']} reserved, {row['left']} left of {row['limit']} {row['currency'] or ''}".rstrip())
     if row["max_count"] is not None:
-        parts.append(f"{row['count']} done, {row['reserved_count']} open, {row['left_count']} left of {row['max_count']} actions")
+        parts.append(f"{row['count']} done, {row['reserved_count']} open, {row['left_count']} left of {row['max_count']} action{'s' * (row['max_count'] != 1)}")
     zone = "" if row["period"] == "total" else f" ({row['timezone']})"
     return f"{'; '.join(parts)} {PERIODS[row['period']]}{zone}"
 

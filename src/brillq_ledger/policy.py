@@ -181,7 +181,7 @@ class Budget:
         if self.limit is not None:
             parts.append(f"{self.limit} {self.currency or ''}".strip())
         if self.max_count is not None:
-            parts.append(f"{self.max_count} actions")
+            parts.append(f"{self.max_count} action{'s' * (self.max_count != 1)}")
         return f"{' and '.join(parts)} per {self.period} for {self.action}"
 
 

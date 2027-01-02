@@ -1068,3 +1068,15 @@ def test_cli_json_survives_an_output_without_unicode(tmp_path, monkeypatch):
     assert main(["--db", db, "export"]) == 0
     stream.flush()
     assert json.loads(stream.buffer.getvalue())["data"]["args"] == {"to": "\u017b\u00f3\u0142w \u6f22"}
+
+
+def test_one_thing_is_told_as_one(tmp_path, capsys):
+    path = str(tmp_path / "one.db")
+    with Ledger(path, policy=Policy([Rule("allow")], [Budget(max_count=1, action="pay")])) as ledger:
+        assert ledger.propose("pay", {"to": "acme"}, key="1").status == APPROVED
+        assert ledger.propose("pay", {"to": "globex"}, key="2").reason == "budget '1 action per day for pay' would be exceeded"
+        assert ledger.verify()[1].startswith("2 events, chain intact")
+    assert main(["--db", path, "budgets"]) == 0 and "0 left of 1 action today" in capsys.readouterr().out
+    with Ledger(tmp_path / "other.db", policy=Policy([Rule("deny")])) as ledger:
+        ledger.propose("pay", {"to": "acme"})
+        assert ledger.verify()[1].startswith("1 event, chain intact")
